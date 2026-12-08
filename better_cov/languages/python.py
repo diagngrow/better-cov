@@ -6,6 +6,7 @@ import ast
 import io
 import keyword
 import tokenize
+from functools import lru_cache
 from pathlib import Path
 
 from better_cov.languages.base import (
@@ -255,10 +256,16 @@ class PythonLanguageAdapter(LanguageAdapter):
             f"{module_name.replace('.', '/')}.py",
             f"{module_name.replace('.', '/')}/__init__.py",
         )
-        index: dict[str, Path] = {}
-        for source_file in source_files:
-            normalized = str(source_file).replace("\\", "/")
-            parts = normalized.split("/")
-            for position in range(len(parts)):
-                index.setdefault("/".join(parts[position:]), source_file)
+        index = _path_suffix_index(tuple(source_files))
         return next((index[candidate] for candidate in candidates if candidate in index), None)
+
+
+@lru_cache(maxsize=32)
+def _path_suffix_index(source_files: tuple[Path, ...]) -> dict[str, Path]:
+    """Map every path suffix to the first scanned file ending with it, built once per scan."""
+    index: dict[str, Path] = {}
+    for source_file in source_files:
+        parts = str(source_file).replace("\\", "/").split("/")
+        for position in range(len(parts)):
+            index.setdefault("/".join(parts[position:]), source_file)
+    return index

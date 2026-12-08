@@ -25,6 +25,22 @@ class ImportReference:
     symbols: tuple[str, ...] = ()
     level: int = 0
 
+    @property
+    def qualified_module(self) -> str:
+        """Module string passed to ``resolve_import``, relative dots included."""
+        return f"{'.' * self.level}{self.module}"
+
+
+@dataclass(frozen=True)
+class FileAnalysis:
+    """Imports extracted once from one source file.
+
+    ``readable`` is false when the file could not be read; such a file imports nothing.
+    """
+
+    imports: tuple[ImportReference, ...] = ()
+    readable: bool = True
+
 
 @lru_cache(maxsize=32)
 def _cached_source_file_index(

@@ -10,7 +10,9 @@ Usage:
         --source-dirs src/ tests/ \\
         --output better_cov.json \\
         [--min-score 80] \\
-        [--top-n 10]
+        [--top-n 10] \\
+        [--jobs 4] \\
+        [--cache-dir .better_cov_cache]
 """
 
 from __future__ import annotations
@@ -100,7 +102,34 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Optional path to write a Markdown report (e.g. better_cov.md) for PR comments",
     )
+    parser.add_argument(
+        "--jobs",
+        type=_positive_int,
+        default=os.cpu_count() or 1,
+        metavar="N",
+        help="Number of source files analysed in parallel (default: number of CPUs)",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Directory where per-file analyses are reused between runs; modified files "
+            "are analysed again (default: no cache, nothing written)"
+        ),
+    )
     return parser
+
+
+def _positive_int(value: str) -> int:
+    """Parse a strictly positive integer argument."""
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid integer: {value!r}") from None
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {number}")
+    return number
 
 
 _IGNORED_DIRS = {".git", ".venv", "node_modules"}
@@ -166,7 +195,11 @@ def main(argv: list[str] | None = None) -> int:
 
     indicators = [
         IndicatorConfig(
-            indicator=ImportCountIndicator(language=args.language),
+            indicator=ImportCountIndicator(
+                language=args.language,
+                jobs=args.jobs,
+                cache_dir=args.cache_dir,
+            ),
             weight=1.0,
         ),
     ]

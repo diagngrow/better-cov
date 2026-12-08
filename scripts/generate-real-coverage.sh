@@ -34,15 +34,19 @@ generate() {
       run composer:2 "$project" "composer install --no-interaction --quiet"
       docker run --rm -v "$PROJECTS/$project:/work" -w /work php:8.3-cli sh -c \
         "pecl install pcov >/dev/null && docker-php-ext-enable pcov \
-         && php vendor/bin/phpunit --coverage-cobertura coverage/cobertura.xml \
+         && php vendor/bin/phpunit --do-not-cache-result --coverage-cobertura coverage/cobertura.xml \
          && chown -R $USER_ID coverage"
       rm -rf "$PROJECTS/$project/vendor"
       ;;
     real_csharp)
-      run mcr.microsoft.com/dotnet/sdk:8.0 "$project" \
+      # dotnet cannot create its named mutexes as a non-root user in this image: run as root,
+      # then hand the report back to the current user and drop bin/obj inside the container.
+      docker run --rm -e DOTNET_NOLOGO=1 -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+        -v "$PROJECTS/$project:/work" -w /work mcr.microsoft.com/dotnet/sdk:8.0 sh -c \
         "dotnet test tests/Acme.Billing.Tests --collect:'XPlat Code Coverage' --results-directory /tmp/results -v q \
-         && cp /tmp/results/*/coverage.cobertura.xml coverage/coverage.cobertura.xml"
-      find "$PROJECTS/$project" -type d \( -name bin -o -name obj \) -prune -exec rm -rf {} +
+         && cp /tmp/results/*/coverage.cobertura.xml coverage/coverage.cobertura.xml; \
+         status=\$?; find /work -type d \\( -name bin -o -name obj \\) -prune -exec rm -rf {} +; \
+         chown -R $USER_ID coverage; exit \$status"
       ;;
     *)
       echo "Unknown project: $project" >&2

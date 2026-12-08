@@ -1,71 +1,204 @@
-"""Importance indicator based on source-level symbol imports."""
+"""Importance indicator based on source-level symbol imports.
+
+The computation runs in three stages:
+
+1. every source file is analysed once for its imports, see ``analyse_source_file``;
+2. each distinct ``(adapter, module, importer directory)`` triple is resolved once;
+3. resolved references are counted in source-file order, then normalized; the exports
+   of an imported file are read on demand, once, only when a symbol import needs them.
+"""
 
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterator
+from itertools import repeat
 from pathlib import Path
 
+from better_cov.cache import AnalysisCache
 from better_cov.indicators.base import ImportanceIndicator
-from better_cov.languages.base import ImportReference, LanguageAdapter
+from better_cov.languages.base import FileAnalysis, ImportReference, LanguageAdapter
 from better_cov.languages.registry import detect_language_adapter, get_language_adapters
+
+_ResolutionKey = tuple[str, str, Path]
+
+
+def read_source(source_file: Path) -> str | None:
+    """Read a source file as text, or return ``None`` when it cannot be read."""
+    try:
+        return source_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def analyse_source_file(
+    source_file: Path,
+    language: str,
+    cache: AnalysisCache | None = None,
+) -> FileAnalysis:
+    """Read one source file and extract its imports with the adapter selected by
+    ``language``. With a ``cache``, an analysis of identical text by the same adapter
+    is reused."""
+    source = read_source(source_file)
+    if source is None:
+        return FileAnalysis(readable=False)
+    suffix = source_file.suffix.lower()
+    adapter = detect_language_adapter(source_file, language)
+    if cache is None:
+        return _extract(source, suffix, adapter)
+    key = cache.key(source, suffix, (adapter.name if adapter else "",))
+    analysis = cache.load(key)
+    if analysis is None:
+        analysis = _extract(source, suffix, adapter)
+        cache.store(key, analysis)
+    return analysis
+
+
+def _extract(source: str, suffix: str, adapter: LanguageAdapter | None) -> FileAnalysis:
+    imports = tuple(adapter.extract_imports(source, suffix)) if adapter else ()
+    return FileAnalysis(imports=imports)
 
 
 class ImportCountIndicator(ImportanceIndicator):
     """Compute importance from imports resolved by source-language adapters."""
 
-    def __init__(self, language: str = "auto") -> None:
+    # Below this many files, starting worker processes costs more than it saves.
+    PARALLEL_MIN_FILES = 64
+
+    def __init__(
+        self,
+        language: str = "auto",
+        jobs: int = 1,
+        cache_dir: str | Path | None = None,
+    ) -> None:
+        if jobs < 1:
+            raise ValueError(f"jobs must be at least 1, got {jobs}")
         self.language = language
+        self.jobs = jobs
+        self.cache = AnalysisCache(Path(cache_dir)) if cache_dir is not None else None
 
     @property
     def name(self) -> str:
         return "import_count"
-
-    def _count_reference(
-        self,
-        reference: ImportReference,
-        adapter: LanguageAdapter,
-        source_file: Path,
-        source_files: list[Path],
-        roots: list[Path],
-        source_cache: dict[Path, str | None],
-        export_cache: dict[tuple[Path, str], dict[str, str]],
-        symbol_counts: dict[str, int],
-    ) -> None:
-        """Resolve one import reference and add its symbol counts."""
-        module = f"{'.' * reference.level}{reference.module}"
-        resolved = adapter.resolve_import(module, source_file, source_files, roots)
-        if resolved is None:
-            return
-        if not reference.symbols:
-            symbol_counts[self._path_key(resolved)] += 1
-            return
-        target_adapter = detect_language_adapter(resolved, "auto")
-        exports = self._exports_for(resolved, target_adapter, source_cache, export_cache)
-        for symbol in reference.symbols:
-            key = self._path_key(resolved)
-            if symbol != "*":
-                key = f"{key}::{exports.get(symbol, symbol)}"
-            symbol_counts[key] += 1
 
     def compute(self, source_dirs: list[str]) -> dict[str, float]:
         """Scan source directories and return normalized scores per symbol."""
         roots = [Path(source_dir).resolve() for source_dir in source_dirs]
         adapters = get_language_adapters(self.language)
         source_files = self._collect_source_files(roots, adapters)
-        symbol_counts: dict[str, int] = defaultdict(int)
-        source_cache: dict[Path, str | None] = {}
-        export_cache: dict[tuple[Path, str], dict[str, str]] = {}
-        for source_file in source_files:
-            adapter = detect_language_adapter(source_file, self.language)
-            source = self._read_source(source_file, source_cache) if adapter else None
-            if adapter is None or source is None:
-                continue
-            for reference in adapter.extract_imports(source, source_file.suffix.lower()):
-                self._count_reference(
-                    reference, adapter, source_file, source_files, roots,
-                    source_cache, export_cache, symbol_counts,
+        analyses = self._analyse(source_files)
+        resolutions = self._resolve(source_files, analyses, roots)
+        return self._normalize(self._count(source_files, analyses, resolutions))
+
+    def _analyse(self, source_files: list[Path]) -> dict[Path, FileAnalysis]:
+        """Analyse every distinct source file once.
+
+        With several jobs, files are analysed in worker processes; ``map`` returns
+        results in input order, so the outcome does not depend on the job count.
+        """
+        distinct = list(dict.fromkeys(source_files))
+        jobs = min(self.jobs, len(distinct))
+        if jobs <= 1 or len(distinct) < self.PARALLEL_MIN_FILES:
+            results = [
+                analyse_source_file(path, self.language, self.cache) for path in distinct
+            ]
+        else:
+            # Imported lazily: multiprocessing is slow to import and most runs are small.
+            from concurrent.futures import ProcessPoolExecutor
+
+            chunksize = max(1, len(distinct) // (jobs * 4))
+            with ProcessPoolExecutor(max_workers=jobs) as executor:
+                results = list(
+                    executor.map(
+                        analyse_source_file,
+                        distinct,
+                        repeat(self.language),
+                        repeat(self.cache),
+                        chunksize=chunksize,
+                    )
                 )
-        return self._normalize(dict(symbol_counts))
+        return dict(zip(distinct, results))
+
+    def _references(
+        self,
+        source_files: list[Path],
+        analyses: dict[Path, FileAnalysis],
+    ) -> Iterator[tuple[LanguageAdapter, Path, ImportReference]]:
+        """Yield ``(adapter, importer, reference)`` triples in source-file order."""
+        for source_file in source_files:
+            analysis = analyses[source_file]
+            adapter = detect_language_adapter(source_file, self.language)
+            if adapter is None or not analysis.readable:
+                continue
+            for reference in analysis.imports:
+                yield adapter, source_file, reference
+
+    @staticmethod
+    def _resolution_key(
+        adapter: LanguageAdapter,
+        importer: Path,
+        reference: ImportReference,
+    ) -> _ResolutionKey:
+        return adapter.name, reference.qualified_module, importer.parent
+
+    def _resolve(
+        self,
+        source_files: list[Path],
+        analyses: dict[Path, FileAnalysis],
+        roots: list[Path],
+    ) -> dict[_ResolutionKey, Path | None]:
+        """Resolve each distinct (adapter, module, importer directory) once.
+
+        Adapters resolve an import from the importer's directory only, so files of
+        the same directory share their resolutions.
+        """
+        resolutions: dict[_ResolutionKey, Path | None] = {}
+        for adapter, importer, reference in self._references(source_files, analyses):
+            key = self._resolution_key(adapter, importer, reference)
+            if key not in resolutions:
+                resolutions[key] = adapter.resolve_import(key[1], importer, source_files, roots)
+        return resolutions
+
+    def _count(
+        self,
+        source_files: list[Path],
+        analyses: dict[Path, FileAnalysis],
+        resolutions: dict[_ResolutionKey, Path | None],
+    ) -> dict[str, int]:
+        """Count resolved ``path`` and ``path::symbol`` keys in source-file order."""
+        symbol_counts: dict[str, int] = defaultdict(int)
+        exports_by_file: dict[Path, dict[str, str]] = {}
+        for adapter, importer, reference in self._references(source_files, analyses):
+            resolved = resolutions[self._resolution_key(adapter, importer, reference)]
+            if resolved is None:
+                continue
+            path_key = self._path_key(resolved)
+            if not reference.symbols:
+                symbol_counts[path_key] += 1
+                continue
+            exports = self._exports_for(resolved, exports_by_file)
+            for symbol in reference.symbols:
+                if symbol == "*":
+                    symbol_counts[path_key] += 1
+                else:
+                    symbol_counts[f"{path_key}::{exports.get(symbol, symbol)}"] += 1
+        return dict(symbol_counts)
+
+    def _exports_for(
+        self,
+        target: Path,
+        exports_by_file: dict[Path, dict[str, str]],
+    ) -> dict[str, str]:
+        """Return an imported file's exports, read once with the adapter of its suffix."""
+        if target not in exports_by_file:
+            adapter = detect_language_adapter(target, "auto")
+            source = read_source(target) if adapter else None
+            exports_by_file[target] = (
+                adapter.extract_exports(source, target.suffix.lower())
+                if adapter and source is not None
+                else {}
+            )
+        return exports_by_file[target]
 
     def _collect_source_files(
         self,
@@ -93,40 +226,6 @@ class ImportCountIndicator(ImportanceIndicator):
 
     def _is_ignored_path(self, path: Path) -> bool:
         return any(part in {".git", ".venv", "node_modules"} for part in path.parts)
-
-    def _read_source(
-        self,
-        source_file: Path,
-        cache: dict[Path, str | None],
-    ) -> str | None:
-        if source_file not in cache:
-            try:
-                cache[source_file] = source_file.read_text(
-                    encoding="utf-8",
-                    errors="replace",
-                )
-            except OSError:
-                cache[source_file] = None
-        return cache[source_file]
-
-    def _exports_for(
-        self,
-        source_file: Path,
-        adapter: LanguageAdapter | None,
-        source_cache: dict[Path, str | None],
-        export_cache: dict[tuple[Path, str], dict[str, str]],
-    ) -> dict[str, str]:
-        if adapter is None:
-            return {}
-        key = (source_file, adapter.name)
-        if key not in export_cache:
-            source = self._read_source(source_file, source_cache)
-            export_cache[key] = (
-                adapter.extract_exports(source, source_file.suffix.lower())
-                if source is not None
-                else {}
-            )
-        return export_cache[key]
 
     def _path_key(self, source_file: Path) -> str:
         return str(source_file).replace("\\", "/")

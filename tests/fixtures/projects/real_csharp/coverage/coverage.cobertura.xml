@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<coverage line-rate="0.25" branch-rate="1" version="1.9" timestamp="1796747754" lines-covered="3" lines-valid="12" branches-covered="0" branches-valid="0">
+  <sources>
+    <source>/work/src/Acme.Billing/</source>
+  </sources>
+  <packages>
+    <package name="Acme.Billing" line-rate="0.25" branch-rate="1" complexity="4">
+      <classes>
+        <class name="Acme.Billing.Pricing" filename="Pricing.cs" line-rate="0.5" branch-rate="1" complexity="2">
+          <methods>
+            <method name="Compute" signature="(System.Int32,System.Int32)" line-rate="1" branch-rate="1" complexity="1">
+              <lines>
+                <line number="6" hits="1" branch="False" />
+                <line number="7" hits="1" branch="False" />
+                <line number="8" hits="1" branch="False" />
+              </lines>
+            </method>
+            <method name="Discount" signature="(System.Int32,System.Int32)" line-rate="0" branch-rate="1" complexity="1">
+              <lines>
+                <line number="11" hits="0" branch="False" />
+                <line number="12" hits="0" branch="False" />
+                <line number="13" hits="0" branch="False" />
+              </lines>
+            </method>
+          </methods>
+          <lines>
+            <line number="6" hits="1" branch="False" />
+            <line number="7" hits="1" branch="False" />
+            <line number="8" hits="1" branch="False" />
+            <line number="11" hits="0" branch="False" />
+            <line number="12" hits="0" branch="False" />
+            <line number="13" hits="0" branch="False" />
+          </lines>
+        </class>
+        <class name="Acme.Billing.App.Checkout" filename="Checkout.cs" line-rate="0" branch-rate="1" complexity="1">
+          <methods>
+            <method name="Total" signature="(System.Int32,System.Int32)" line-rate="0" branch-rate="1" complexity="1">
+              <lines>
+                <line number="8" hits="0" branch="False" />
+                <line number="9" hits="0" branch="False" />
+                <line number="10" hits="0" branch="False" />
+              </lines>
+            </method>
+          </methods>
+          <lines>
+            <line number="8" hits="0" branch="False" />
+            <line number="9" hits="0" branch="False" />
+            <line number="10" hits="0" branch="False" />
+          </lines>
+        </class>
+        <class name="Acme.Billing.App.Invoice" filename="Invoice.cs" line-rate="0" branch-rate="1" complexity="1">
+          <methods>
+            <method name="Amount" signature="(System.Int32)" line-rate="0" branch-rate="1" complexity="1">
+              <lines>
+                <line number="8" hits="0" branch="False" />
+                <line number="9" hits="0" branch="False" />
+                <line number="10" hits="0" branch="False" />
+              </lines>
+            </method>
+          </methods>
+          <lines>
+            <line number="8" hits="0" branch="False" />
+            <line number="9" hits="0" branch="False" />
+            <line number="10" hits="0" branch="False" />
+          </lines>
+        </class>
+      </classes>
+    </package>
+  </packages>
+</coverage>
