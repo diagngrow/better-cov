@@ -6,10 +6,16 @@ Formula:
 A function's importance is the weighted sum of scores from each
 indicator. Functions not referenced by any indicator receive
 a minimum importance (``min_importance``) to avoid being ignored.
+
+Files of the coverage report are also aggregated: their raw importance (sum of their
+functions' composite scores, before the ``min_importance`` floor) is ranked as a
+percentile among the report files, and important but poorly covered files form the
+"untested core".
 """
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass, field
 
 from better_cov.indicators.base import ImportanceIndicator
@@ -42,6 +48,29 @@ class FunctionScore:
     """Raw scores per indicator (for debugging/detailed reporting)."""
 
 
+DEFAULT_UNTESTED_CORE_PERCENTILE = 0.9
+"""Importance percentile from which a file may belong to the untested core."""
+
+DEFAULT_UNTESTED_CORE_COVERAGE = 0.5
+"""Line coverage below which an important file belongs to the untested core."""
+
+
+@dataclass
+class FileScore:
+    """Aggregated importance and coverage of a file of the coverage report."""
+
+    file: str
+    importance_percentile: float
+    """Share of report files strictly less important than this one, in [0.0, 1.0]."""
+    line_rate: float
+    lines_covered: int
+    lines_total: int
+    untested_core: bool
+    """True when the file is important (percentile) and poorly covered."""
+    uncovered_functions: list[str] = field(default_factory=list)
+    """Functions without covered lines, from the most to the least imported."""
+
+
 @dataclass
 class WeightedCoverageResult:
     """Complete result of the weighted coverage calculation."""
@@ -62,12 +91,17 @@ class WeightedCoverageResult:
     indicators: list[str]
     """Names of indicators used."""
 
+    files: list[FileScore] = field(default_factory=list)
+    """Per-file aggregates, sorted by file path."""
+
 
 def compute_weighted_coverage(
     functions: list[FunctionCoverage],
     indicator_configs: list[IndicatorConfig],
     source_dirs: list[str],
     min_importance: float = 0.1,
+    untested_core_percentile: float = DEFAULT_UNTESTED_CORE_PERCENTILE,
+    untested_core_coverage: float = DEFAULT_UNTESTED_CORE_COVERAGE,
 ) -> WeightedCoverageResult:
     """Computes the weighted coverage score.
 
@@ -77,6 +111,10 @@ def compute_weighted_coverage(
         source_dirs: Source directories passed to indicators.
         min_importance: Minimum importance for functions not referenced
             by any indicator (prevents them from being completely ignored).
+        untested_core_percentile: Importance percentile from which a file may
+            belong to the untested core.
+        untested_core_coverage: Line coverage below which an important file
+            belongs to the untested core.
 
     Returns:
         WeightedCoverageResult with global score and per-function details.
@@ -102,6 +140,7 @@ def compute_weighted_coverage(
     total_weight = sum(ic.weight for ic in indicator_configs) or 1.0
 
     function_scores: list[FunctionScore] = []
+    raw_importances: list[float] = []
     for fc in functions:
         raw_scores: dict[str, float] = {}
         composite_importance = 0.0
@@ -118,6 +157,7 @@ def compute_weighted_coverage(
             composite_importance += score * ic.weight
 
         composite_importance /= total_weight
+        raw_importances.append(composite_importance)
 
         importance = max(min_importance, composite_importance)
 
@@ -151,6 +191,13 @@ def compute_weighted_coverage(
         else 0.0
     )
 
+    files = _aggregate_files(
+        function_scores,
+        raw_importances,
+        percentile_threshold=untested_core_percentile,
+        coverage_threshold=untested_core_coverage,
+    )
+
     function_scores.sort(key=lambda fs: fs.importance, reverse=True)
 
     return WeightedCoverageResult(
@@ -161,7 +208,62 @@ def compute_weighted_coverage(
         functions=function_scores,
         source_dirs=source_dirs,
         indicators=[ic.indicator.name for ic in indicator_configs],
+        files=files,
     )
+
+
+def _aggregate_files(
+    function_scores: list[FunctionScore],
+    raw_importances: list[float],
+    *,
+    percentile_threshold: float,
+    coverage_threshold: float,
+) -> list[FileScore]:
+    """Aggregate functions per report file and flag the untested core.
+
+    ``function_scores`` and ``raw_importances`` must be in report order: it breaks
+    ties between equally imported uncovered functions.
+    """
+    grouped: dict[str, list[tuple[FunctionScore, float]]] = {}
+    for score, raw_importance in zip(function_scores, raw_importances):
+        grouped.setdefault(score.file, []).append((score, raw_importance))
+
+    file_importances = {
+        path: sum(raw for _, raw in entries) for path, entries in grouped.items()
+    }
+    ranked = sorted(file_importances.values())
+    denominator = len(ranked) - 1
+
+    files: list[FileScore] = []
+    for path in sorted(grouped):
+        entries = grouped[path]
+        percentile = (
+            bisect_left(ranked, file_importances[path]) / denominator
+            if denominator > 0
+            else 0.0
+        )
+        lines_covered = sum(score.lines_covered for score, _ in entries)
+        lines_total = sum(score.lines_total for score, _ in entries)
+        line_rate = lines_covered / lines_total if lines_total > 0 else 0.0
+        uncovered = sorted(
+            (entry for entry in entries if entry[0].line_rate == 0),
+            key=lambda entry: entry[1],
+            reverse=True,
+        )
+        files.append(
+            FileScore(
+                file=path,
+                importance_percentile=round(percentile, 6),
+                line_rate=round(line_rate, 6),
+                lines_covered=lines_covered,
+                lines_total=lines_total,
+                untested_core=(
+                    percentile >= percentile_threshold and line_rate < coverage_threshold
+                ),
+                uncovered_functions=[score.function for score, _ in uncovered],
+            )
+        )
+    return files
 
 
 @dataclass(frozen=True)

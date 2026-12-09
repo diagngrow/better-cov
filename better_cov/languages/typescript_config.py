@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import cast
 
@@ -11,7 +12,8 @@ from better_cov.languages.base import source_file_index
 
 _TSCONFIG = "tsconfig.json"
 _JSCONFIG = "jsconfig.json"
-_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+# Vue components come last: a script module with the same stem wins, as before.
+_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue")
 _EXTENSION_REPLACEMENTS = {
     ".js": (".ts", ".tsx", ".js", ".jsx"),
     ".jsx": (".tsx", ".jsx"),
@@ -393,9 +395,15 @@ class TypeScriptConfigResolver:
     @staticmethod
     def _normalize(path: Path) -> Path:
         """Normalize a path without requiring it to exist."""
-        return path.expanduser().resolve(strict=False)
+        return _normalized(path)
 
     @staticmethod
     def _has_node_modules(path: Path) -> bool:
         """Return whether a path contains a node_modules component."""
         return any(part.lower() == "node_modules" for part in path.parts)
+
+
+@lru_cache(maxsize=65536)
+def _normalized(path: Path) -> Path:
+    """Resolve a path once per run: ``Path.resolve`` costs a system call per segment."""
+    return path.expanduser().resolve(strict=False)

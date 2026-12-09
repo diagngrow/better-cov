@@ -8,7 +8,7 @@
 
 Standard line coverage treats every function equally. `better-cov` gives a higher weight to functions that are actually used — measured by how often they are imported across your codebase — so the score reflects what matters most.
 
-Supported source files are Python (`.py`), JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), and TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`).
+Supported source files are Python (`.py`), JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`), Vue single-file components (`.vue`), Java (`.java`), PHP (`.php`), and C# (`.cs`).
 
 ## How it works
 
@@ -16,13 +16,13 @@ Supported source files are Python (`.py`), JavaScript (`.js`, `.jsx`, `.mjs`, `.
 weighted_score = Σ(line_rate_i × importance_i) / Σ(importance_i)
 ```
 
-1. Parses a Cobertura XML coverage report.
+1. Parses a Cobertura XML coverage report (or a JaCoCo XML report for Java).
 2. Extracts function-level coverage from report methods or source ranges.
-3. Uses Python's AST or Tree-sitter for JavaScript and TypeScript source analysis.
-4. Counts resolved runtime imports and re-exports across source files.
-5. Computes a weighted score, prints it, and exports JSON (and optionally Markdown).
+3. Uses Python's AST, or Tree-sitter for JavaScript, TypeScript, Vue, Java, PHP, and C#.
+4. Counts resolved runtime imports and re-exports across source files. For Java, PHP, C#, and Vue components, importing a class or a component counts for its whole file.
+5. Computes a weighted score, prints it, and exports JSON (and optionally Markdown), including the files that form the **untested core** of the code base.
 
-`better-cov` accepts **Cobertura XML only**. LCOV and tool-specific JSON formats are not supported.
+`better-cov` accepts **Cobertura XML**, plus **JaCoCo XML** for Java. LCOV, Clover, and tool-specific JSON formats are not supported.
 
 ## Installation
 
@@ -91,13 +91,53 @@ export default defineConfig({
 
 Vitest also writes `coverage/cobertura-coverage.xml` by default.
 
+### Vue
+
+Vue components are read with `--language javascript`, `typescript`, or `auto`: the `<script>` and `<script setup>` blocks are analysed with the line numbers of the `.vue` file. Generate the report with Vitest as above (with `@vitejs/plugin-vue`), and include `.vue` files in `coverage.include`.
+
+### Java with JaCoCo
+
+`better-cov` reads the JaCoCo XML report directly, without conversion:
+
+```bash
+# Maven
+mvn org.jacoco:jacoco-maven-plugin:prepare-agent test org.jacoco:jacoco-maven-plugin:report
+better-cov --coverage-xml target/site/jacoco/jacoco.xml --source-dirs src/main/java --language java
+
+# Gradle (with the jacoco plugin)
+./gradlew test jacocoTestReport
+better-cov --coverage-xml build/reports/jacoco/test/jacocoTestReport.xml --source-dirs src/main/java --language java
+```
+
+In multi-module builds, pass the project root (or every `src/main/java`) as `--source-dirs`.
+
+### PHP with PHPUnit
+
+PHPUnit 9.4 and later write Cobertura directly (Xdebug or PCOV must be enabled). Imports are resolved with the PSR-4 rules (`autoload` and `autoload-dev`) of `composer.json`:
+
+```bash
+XDEBUG_MODE=coverage vendor/bin/phpunit --coverage-cobertura coverage.xml
+better-cov --coverage-xml coverage.xml --source-dirs src --language php
+```
+
+### C# with coverlet
+
+```bash
+dotnet test --collect:"XPlat Code Coverage" --results-directory coverage
+better-cov --coverage-xml coverage/<run-id>/coverage.cobertura.xml --source-dirs src --language csharp
+```
+
+For PHP and C#, report paths written inside a container (for example `/work/src/...`) are matched to the files found under `--source-dirs`.
+
 ## CLI reference
 
 ```text
 usage: better_cov [-h] [--coverage-xml PATH] [--source-dirs DIR [DIR ...]]
-                  [--language {auto,python,javascript,typescript}]
+                  [--language {auto,python,javascript,typescript,java,php,csharp}]
                   [--output PATH] [--min-score PCT] [--min-importance FLOAT]
-                  [--top-n N] [--markdown-output PATH] [PROJECT_DIR]
+                  [--top-n N] [--markdown-output PATH] [--jobs N]
+                  [--cache-dir PATH] [--untested-core-percentile FLOAT]
+                  [--untested-core-coverage FLOAT] [PROJECT_DIR]
 ```
 
 | Argument | Default | Description |
@@ -105,20 +145,27 @@ usage: better_cov [-h] [--coverage-xml PATH] [--source-dirs DIR [DIR ...]]
 | `PROJECT_DIR` | — | Project root used to auto-detect the Cobertura report and `src/` directories |
 | `--coverage-xml` | `coverage.xml` | Path to a Cobertura XML report |
 | `--source-dirs` | `src/` | Directories scanned to compute import counts |
-| `--language` | `auto` | `auto`, `python`, `javascript`, or `typescript`; auto-detection uses file extensions |
+| `--language` | `auto` | `auto`, `python`, `javascript`, `typescript`, `java`, `php`, or `csharp`; auto-detection uses file extensions |
 | `--output` | `better_cov.json` | JSON export path |
 | `--markdown-output` | — | Optional Markdown export path |
 | `--min-score` | — | Fail with exit code 1 if the score is below this percentage |
 | `--min-importance` | `0.1` | Floor importance for functions with zero imports |
 | `--top-n` | `10` | Number of functions shown in console and Markdown reports |
+| `--jobs` | number of CPUs | Source files analysed in parallel; the result is identical whatever the value |
+| `--cache-dir` | — | Reuse per-file analyses between runs (e.g. in CI); modified files are analysed again. Nothing is written without it |
+| `--untested-core-percentile` | `0.9` | Importance percentile from which a file belongs to the core of the code base |
+| `--untested-core-coverage` | `0.5` | A core file whose coverage is below this rate is flagged as untested core |
 
 Language selection maps to these extensions:
 
 | Value | Extensions |
 |---|---|
 | `python` | `.py` |
-| `javascript` | `.js`, `.jsx`, `.mjs`, `.cjs` |
-| `typescript` | `.ts`, `.tsx`, `.mts`, `.cts` |
+| `javascript` | `.js`, `.jsx`, `.mjs`, `.cjs`, `.vue` |
+| `typescript` | `.ts`, `.tsx`, `.mts`, `.cts`, `.vue` |
+| `java` | `.java` |
+| `php` | `.php` |
+| `csharp` | `.cs` |
 | `auto` | All of the above, selected per file |
 
 ## TypeScript module resolution
@@ -164,6 +211,15 @@ Exit codes: `0` = success, `1` = below threshold, `2` = input file not found.
 
 The console report shows weighted and raw coverage plus the most important functions. `better_cov.json` contains the aggregate scores, configuration, and per-function coverage and importance; use `--markdown-output` for a PR-friendly report.
 
+`better_cov.json` also lists, under `files`, every file of the coverage report with:
+
+- `importance_percentile`: share of the report's files that are strictly less imported (0 to 1; the most imported file is 1);
+- `line_rate`, `lines_covered`, `lines_total`: the file's coverage;
+- `untested_core`: `true` when the file is at or above `--untested-core-percentile` and covered below `--untested-core-coverage`;
+- `uncovered_functions`: its functions with no covered line, from the most to the least imported.
+
+Files that are missing from the coverage report are neither listed nor ranked.
+
 ## Project structure
 
 ```text
@@ -174,9 +230,15 @@ better_cov/
 │   ├── python.py            # Python AST analysis and import resolution
 │   ├── javascript.py        # Tree-sitter JavaScript/JSX analysis
 │   ├── typescript.py        # Tree-sitter TypeScript/TSX adapter
-│   └── typescript_config.py # JSONC config and monorepo path resolution
+│   ├── typescript_config.py # JSONC config and monorepo path resolution
+│   ├── vue.py               # <script> blocks of Vue single-file components
+│   ├── java.py              # Tree-sitter Java adapter
+│   ├── php.py               # Tree-sitter PHP adapter with Composer PSR-4 resolution
+│   └── csharp.py            # Tree-sitter C# adapter (types resolved across namespaces)
 ├── parsers/
-│   └── cobertura.py         # Cobertura-only coverage parser
+│   ├── cobertura.py         # Cobertura parser (dispatches JaCoCo reports)
+│   └── jacoco.py            # JaCoCo XML parser
+├── cache.py                 # Optional on-disk reuse of per-file analyses
 ├── indicators/
 │   ├── base.py              # ImportanceIndicator abstract interface
 │   └── import_count.py      # Multi-language import-count indicator
@@ -189,4 +251,4 @@ better_cov/
 ## Requirements
 
 - Python ≥ 3.10
-- Runtime source analysis uses `json5`, `tree-sitter`, `tree-sitter-javascript`, and `tree-sitter-typescript`
+- Runtime source analysis uses `json5`, `tree-sitter`, and the Tree-sitter grammars for JavaScript, TypeScript, Java, PHP, and C#

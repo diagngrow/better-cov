@@ -10,6 +10,7 @@ The computation runs in three stages:
 
 from __future__ import annotations
 
+import os
 from collections import defaultdict
 from collections.abc import Iterator
 from itertools import repeat
@@ -20,7 +21,8 @@ from better_cov.indicators.base import ImportanceIndicator
 from better_cov.languages.base import FileAnalysis, ImportReference, LanguageAdapter
 from better_cov.languages.registry import detect_language_adapter, get_language_adapters
 
-_ResolutionKey = tuple[str, str, Path]
+_ResolutionKey = tuple[str, str, Path, str]
+_IGNORED_DIRS = frozenset({".git", ".venv", "node_modules"})
 
 
 def read_source(source_file: Path) -> str | None:
@@ -139,7 +141,9 @@ class ImportCountIndicator(ImportanceIndicator):
         importer: Path,
         reference: ImportReference,
     ) -> _ResolutionKey:
-        return adapter.name, reference.qualified_module, importer.parent
+        # The suffix matters: in one directory, a ``.vue`` file and a ``.js`` file read by
+        # the same adapter may resolve the same alias differently.
+        return adapter.name, reference.qualified_module, importer.parent, importer.suffix.lower()
 
     def _resolve(
         self,
@@ -147,10 +151,10 @@ class ImportCountIndicator(ImportanceIndicator):
         analyses: dict[Path, FileAnalysis],
         roots: list[Path],
     ) -> dict[_ResolutionKey, Path | None]:
-        """Resolve each distinct (adapter, module, importer directory) once.
+        """Resolve each distinct (adapter, module, importer directory and suffix) once.
 
-        Adapters resolve an import from the importer's directory only, so files of
-        the same directory share their resolutions.
+        Adapters resolve an import from the importer's directory and kind only, so
+        files of the same directory and suffix share their resolutions.
         """
         resolutions: dict[_ResolutionKey, Path | None] = {}
         for adapter, importer, reference in self._references(source_files, analyses):
@@ -178,10 +182,13 @@ class ImportCountIndicator(ImportanceIndicator):
                 continue
             exports = self._exports_for(resolved, exports_by_file)
             for symbol in reference.symbols:
-                if symbol == "*":
+                local = exports.get(symbol, symbol)
+                # "*" stands for the whole file: a namespace import, or an export that is
+                # the file itself (the default export of a Vue component).
+                if "*" in (symbol, local):
                     symbol_counts[path_key] += 1
                 else:
-                    symbol_counts[f"{path_key}::{exports.get(symbol, symbol)}"] += 1
+                    symbol_counts[f"{path_key}::{local}"] += 1
         return dict(symbol_counts)
 
     def _exports_for(
@@ -215,17 +222,26 @@ class ImportCountIndicator(ImportanceIndicator):
             ):
                 files.append(base)
             elif base.is_dir():
-                files.extend(
-                    path
-                    for path in base.rglob("*")
-                    if path.is_file()
-                    and path.suffix.lower() in extensions
-                    and not self._is_ignored_path(path)
-                )
+                files.extend(self._walk(base, extensions))
         return files
 
+    def _walk(self, base: Path, extensions: set[str]) -> list[Path]:
+        """List matching files below ``base`` in a stable order, without descending into
+        ignored directories (walking ``node_modules`` dominated the scan time)."""
+        found: list[Path] = []
+        for root, directories, names in os.walk(base):
+            directories[:] = [name for name in directories if name not in _IGNORED_DIRS]
+            current = Path(root)
+            found.extend(
+                current / name
+                for name in names
+                if Path(name).suffix.lower() in extensions
+                and not self._is_ignored_path(current / name)
+            )
+        return sorted(found)
+
     def _is_ignored_path(self, path: Path) -> bool:
-        return any(part in {".git", ".venv", "node_modules"} for part in path.parts)
+        return any(part in _IGNORED_DIRS for part in path.parts)
 
     def _path_key(self, source_file: Path) -> str:
         return str(source_file).replace("\\", "/")

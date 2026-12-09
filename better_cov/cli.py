@@ -12,7 +12,9 @@ Usage:
         [--min-score 80] \\
         [--top-n 10] \\
         [--jobs 4] \\
-        [--cache-dir .better_cov_cache]
+        [--cache-dir .better_cov_cache] \\
+        [--untested-core-percentile 0.9] \\
+        [--untested-core-coverage 0.5]
 """
 
 from __future__ import annotations
@@ -26,7 +28,12 @@ from better_cov.indicators.import_count import ImportCountIndicator
 from better_cov.languages.registry import LANGUAGE_NAMES
 from better_cov.parsers.cobertura import parse_coverage_xml
 from better_cov.reporter import export_json, export_markdown, print_report
-from better_cov.scorer import IndicatorConfig, compute_weighted_coverage
+from better_cov.scorer import (
+    DEFAULT_UNTESTED_CORE_COVERAGE,
+    DEFAULT_UNTESTED_CORE_PERCENTILE,
+    IndicatorConfig,
+    compute_weighted_coverage,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -116,6 +123,26 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Directory where per-file analyses are reused between runs; modified files "
             "are analysed again (default: no cache, nothing written)"
+        ),
+    )
+    parser.add_argument(
+        "--untested-core-percentile",
+        type=float,
+        default=DEFAULT_UNTESTED_CORE_PERCENTILE,
+        metavar="FLOAT",
+        help=(
+            "Importance percentile (0 to 1) from which a file may belong to the "
+            "untested core in the JSON export (default: 0.9)"
+        ),
+    )
+    parser.add_argument(
+        "--untested-core-coverage",
+        type=float,
+        default=DEFAULT_UNTESTED_CORE_COVERAGE,
+        metavar="FLOAT",
+        help=(
+            "Line coverage (0 to 1) below which an important file belongs to the "
+            "untested core in the JSON export (default: 0.5)"
         ),
     )
     return parser
@@ -209,6 +236,8 @@ def main(argv: list[str] | None = None) -> int:
         indicator_configs=indicators,
         source_dirs=args.source_dirs,
         min_importance=args.min_importance,
+        untested_core_percentile=args.untested_core_percentile,
+        untested_core_coverage=args.untested_core_coverage,
     )
 
     print_report(result, top_n=args.top_n)

@@ -257,8 +257,20 @@ def local_runner(project: Path) -> Runner:
     )
 
 
+_GNU_TIME = Path("/usr/bin/time")
+
+
 def run_once(command: list[str], cwd: Path, log: Path) -> tuple[float, float, int]:
-    """Run a command, returning wall seconds, max RSS in MB and exit code."""
+    """Run a command, returning wall seconds, max RSS in MB and exit code.
+
+    On Linux a forked child starts with its parent's RSS high-water mark, so the
+    ``ru_maxrss`` seen by this (growing) script would carry over between repositories.
+    GNU ``time`` is a small intermediate process: its ``%M`` measures better-cov alone.
+    """
+    rss_file = log.with_suffix(".rss")
+    gnu_time = sys.platform.startswith("linux") and _GNU_TIME.is_file()
+    if gnu_time:
+        command = [str(_GNU_TIME), "-f", "%M", "-o", str(rss_file), *command]
     with log.open("wb") as handle:
         start = time.perf_counter()
         process = subprocess.Popen(
@@ -267,6 +279,10 @@ def run_once(command: list[str], cwd: Path, log: Path) -> tuple[float, float, in
         _, status, usage = os.wait4(process.pid, 0)
         elapsed = time.perf_counter() - start
     process.returncode = os.waitstatus_to_exitcode(status)
+    if gnu_time:
+        lines = rss_file.read_text(encoding="utf-8").split()
+        rss_file.unlink(missing_ok=True)
+        return elapsed, int(lines[-1]) / 1024 if lines else float("nan"), process.returncode
     # ru_maxrss is in kilobytes on Linux and in bytes on macOS.
     divisor = 1024 * 1024 if sys.platform == "darwin" else 1024
     return elapsed, usage.ru_maxrss / divisor, process.returncode

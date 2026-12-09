@@ -1,8 +1,10 @@
-"""Parse Cobertura XML from pytest-cov, Jest, and Vitest.
+"""Parse Cobertura XML from pytest-cov, Jest, and Vitest, and JaCoCo XML.
 
 Method-level rates are used when present. Otherwise, source-language adapters
-extract function ranges and receive the class line hits. Missing or unreadable
-sources fall back to Istanbul method hits and then file-level granularity.
+extract function ranges and receive the class line hits; a function that Istanbul
+reports as never called (``hits="0"``) is uncovered whatever its line hits say.
+Missing or unreadable sources fall back to Istanbul method hits and then file-level
+granularity. A JaCoCo report (root ``<report>``) is read by ``parsers.jacoco``.
 """
 
 from __future__ import annotations
@@ -11,10 +13,11 @@ import xml.etree.ElementTree as ET
 from fractions import Fraction
 from pathlib import Path
 
-from better_cov.languages.base import FunctionRange
+from better_cov.languages.base import FunctionRange, locate_report_file
 from better_cov.languages.python import PythonLanguageAdapter
 from better_cov.languages.registry import detect_language_adapter
 from better_cov.models import FunctionCoverage
+from better_cov.parsers.jacoco import parse_jacoco_root
 
 _MODULE = "<module>"
 
@@ -88,10 +91,12 @@ def _assign_lines_to_functions(
     line_hits: dict[int, int],
     func_ranges: list[FunctionRange],
     filename: str,
+    never_called: frozenset[int] = frozenset(),
 ) -> list[FunctionCoverage]:
     """Associates each coverage line to the function containing it.
 
-    Lines outside any function are grouped under ``<module>``.
+    Lines outside any function are grouped under ``<module>``. Functions whose index
+    is in ``never_called`` count all their lines as uncovered.
     """
     if not func_ranges:
         covered = sum(1 for h in line_hits.values() if h > 0)
@@ -116,7 +121,7 @@ def _assign_lines_to_functions(
         index = _function_index_for_line(lineno, func_ranges)
         if index is not None:
             func_total[index] += 1
-            if hits > 0:
+            if hits > 0 and index not in never_called:
                 func_covered[index] += 1
         else:
             module_total += 1
@@ -242,6 +247,52 @@ def _coverage_from_methods(
     return results
 
 
+def _method_line(method: ET.Element) -> int | None:
+    """Return the first line number reported for a method, if any."""
+    lines_el = method.find("lines")
+    first = lines_el.find("line") if lines_el is not None else None
+    lineno = _safe_int(first.get("number")) if first is not None else 0
+    return lineno if lineno > 0 else None
+
+
+def _range_for_method(method: ET.Element, func_ranges: list[FunctionRange]) -> int | None:
+    """Match an Istanbul method with a source function range.
+
+    The match is by name (``discount`` or ``Class.discount``) on a range containing the
+    method's declaration line, else the narrowest range starting at that line.
+    """
+    name = method.get("name", "")
+    line = _method_line(method)
+    by_name = [
+        index
+        for index, function_range in enumerate(func_ranges)
+        if name
+        and (function_range.name == name or function_range.name.endswith(f".{name}"))
+        and (line is None or function_range.start <= line <= function_range.end)
+    ]
+    if len(by_name) == 1:
+        return by_name[0]
+    starting = [index for index, item in enumerate(func_ranges) if item.start == line]
+    if not starting:
+        return None
+    return min(starting, key=lambda index: func_ranges[index].end - func_ranges[index].start)
+
+
+def _never_called(methods: list[ET.Element], func_ranges: list[FunctionRange]) -> frozenset[int]:
+    """Return the ranges of functions that Istanbul reports as never called.
+
+    Vitest marks a function's declaration line as hit even when the function never
+    ran; its hits-only ``<method hits="0">`` is the reliable signal.
+    """
+    indexes = (
+        _range_for_method(method, func_ranges)
+        for method in methods
+        if method.get("line-rate") is None and method.get("hits") is not None
+        and _safe_int(method.get("hits")) == 0
+    )
+    return frozenset(index for index in indexes if index is not None)
+
+
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
@@ -262,7 +313,9 @@ def _class_coverage(
             source = src_file.read_text(encoding="utf-8", errors="replace")
             func_ranges = adapter.extract_function_ranges(source, src_file.suffix.lower())
             if func_ranges:
-                return _assign_lines_to_functions(line_hits, func_ranges, filename)
+                return _assign_lines_to_functions(
+                    line_hits, func_ranges, filename, _never_called(methods, func_ranges)
+                )
         except OSError:
             pass
     if methods:
@@ -285,7 +338,7 @@ def parse_coverage_xml(
     source_roots: list[str | Path] | None = None,
     language: str = "python",
 ) -> list[FunctionCoverage]:
-    """Parses a Cobertura coverage.xml file and returns per-function coverage.
+    """Parses a Cobertura or JaCoCo XML report and returns per-function coverage.
 
     Args:
         xml_path: Path to the ``coverage.xml`` file.
@@ -300,9 +353,14 @@ def parse_coverage_xml(
     xml_dir = path.parent
     tree = ET.parse(path)
     root = tree.getroot()
+    if root.tag == "report":
+        return parse_jacoco_root(root)
     roots = [Path(item).resolve() for item in source_roots] if source_roots else [xml_dir]
+    scanned_roots = list(roots)
+    report_sources: list[str] = []
     for source in root.findall(".//sources/source"):
         if source.text and source.text.strip():
+            report_sources.append(source.text.strip())
             candidate = Path(source.text.strip()).expanduser()
             roots.append((xml_dir / candidate).resolve() if not candidate.is_absolute() else candidate)
 
@@ -311,6 +369,11 @@ def parse_coverage_xml(
     for package in root.iter("package"):
         for cls in package.iter("class"):
             filename = cls.get("filename", "<unknown>")
+            adapter = detect_language_adapter(filename, language)
+            if adapter is not None and adapter.locates_report_files:
+                located = locate_report_file(filename, report_sources, scanned_roots)
+                if located is not None:
+                    filename = str(located)
             results.extend(_class_coverage(cls, filename, xml_dir, roots, language))
 
     return results

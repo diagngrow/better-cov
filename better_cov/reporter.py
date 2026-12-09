@@ -285,6 +285,14 @@ def export_json(result: WeightedCoverageResult, output_path: str | Path) -> None
                 "importance": ..., "indicator_scores": {...}
             },
             ...
+        ],
+        "files": [
+            {
+                "file": ..., "importance_percentile": ..., "line_rate": ...,
+                "lines_covered": ..., "lines_total": ..., "untested_core": ...,
+                "uncovered_functions": [...]
+            },
+            ...
         ]
     }
     """
@@ -314,6 +322,18 @@ def export_json(result: WeightedCoverageResult, output_path: str | Path) -> None
                 "indicator_scores": fs.indicator_scores,
             }
             for fs in result.functions
+        ],
+        "files": [
+            {
+                "file": fd.file,
+                "importance_percentile": fd.importance_percentile,
+                "line_rate": fd.line_rate,
+                "lines_covered": fd.lines_covered,
+                "lines_total": fd.lines_total,
+                "untested_core": fd.untested_core,
+                "uncovered_functions": fd.uncovered_functions,
+            }
+            for fd in result.files
         ],
     }
 

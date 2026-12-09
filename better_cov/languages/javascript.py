@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import tree_sitter_javascript
+import tree_sitter_typescript
 from tree_sitter import Language, Node, Parser, Tree
 
 from better_cov.languages.base import (
@@ -12,8 +13,15 @@ from better_cov.languages.base import (
     LanguageAdapter,
     source_file_index,
 )
+from better_cov.languages.typescript_config import TypeScriptConfigResolver
+from better_cov.languages.vue import VUE_EXTENSION, extract_scripts, is_vue
 
 _JS_LANGUAGE = Language(tree_sitter_javascript.language())
+_TS_LANGUAGE = Language(tree_sitter_typescript.language_typescript())
+_TSX_LANGUAGE = Language(tree_sitter_typescript.language_tsx())
+# Script language ("lang" of a Vue block, or derived from a file suffix) -> grammar.
+_GRAMMARS = {"js": _JS_LANGUAGE, "jsx": _JS_LANGUAGE, "ts": _TS_LANGUAGE, "tsx": _TSX_LANGUAGE}
+_TYPED_LANGS = frozenset({"ts", "tsx"})
 _JS_EXTENSIONS = (".js", ".jsx", ".mjs", ".cjs")
 _FUNCTIONS = {
     "arrow_function",
@@ -531,6 +539,12 @@ def _resolve_relative(module: str, importer: Path, source_files: list[Path], ext
 
 
 class JavaScriptLanguageAdapter(LanguageAdapter):
+    """JavaScript/JSX analysis; also reads the script blocks of Vue components."""
+
+    def __init__(self) -> None:
+        """Initialize the config-aware resolver used for Vue components' imports."""
+        self._resolver = TypeScriptConfigResolver()
+
     @property
     def name(self) -> str:
         """Stable language name exposed by the CLI."""
@@ -539,26 +553,57 @@ class JavaScriptLanguageAdapter(LanguageAdapter):
     @property
     def extensions(self) -> frozenset[str]:
         """File suffixes supported by this adapter."""
-        return frozenset(_JS_EXTENSIONS)
+        return frozenset((*_JS_EXTENSIONS, VUE_EXTENSION))
 
     def _resolution_extensions(self) -> tuple[str, ...]:
         """Return extensions used for relative module resolution."""
-        return _JS_EXTENSIONS
+        return (*_JS_EXTENSIONS, VUE_EXTENSION)
+
+    def _lang(self, suffix: str) -> str:
+        """Return the script language of a non-Vue file suffix."""
+        return "js"
+
+    def _trees(self, source: str, suffix: str) -> list[tuple[Tree, bytes, bool]]:
+        """Parse source text into ``(tree, data, typescript)`` units.
+
+        A Vue component yields one unit per script ``lang``, laid out at the rows of the
+        ``.vue`` file; any other file yields a single unit.
+        """
+        scripts = (
+            [(script.source, script.lang) for script in extract_scripts(source)]
+            if is_vue(suffix)
+            else [(source, self._lang(suffix))]
+        )
+        return [(*_parse(text, _GRAMMARS[lang]), lang in _TYPED_LANGS) for text, lang in scripts]
 
     def extract_function_ranges(self, source: str, suffix: str) -> list[FunctionRange]:
         """Extract executable function ranges from source text."""
-        tree, data = _parse(source)
-        return _ranges(tree, data)
+        return [
+            function
+            for tree, data, _ in self._trees(source, suffix)
+            for function in _ranges(tree, data)
+        ]
 
     def extract_imports(self, source: str, suffix: str) -> list[ImportReference]:
         """Extract runtime imports from source text."""
-        tree, data = _parse(source)
-        return _imports(tree, data)
+        return [
+            reference
+            for tree, data, typescript in self._trees(source, suffix)
+            for reference in _imports(tree, data, typescript=typescript)
+        ]
 
     def extract_exports(self, source: str, suffix: str) -> dict[str, str]:
-        """Map exported names to local symbol names."""
-        tree, data = _parse(source)
-        return _export_map(tree, data)
+        """Map exported names to local symbol names.
+
+        The default export of a Vue component is the component itself: it maps to
+        ``"*"``, so a default import counts for the whole file (decision H-5).
+        """
+        exports: dict[str, str] = {}
+        for tree, data, typescript in self._trees(source, suffix):
+            exports.update(_export_map(tree, data, typescript=typescript))
+        if is_vue(suffix):
+            exports["default"] = "*"
+        return exports
 
     def resolve_import(
         self,
@@ -567,5 +612,11 @@ class JavaScriptLanguageAdapter(LanguageAdapter):
         source_files: list[Path],
         source_dirs: list[Path],
     ) -> Path | None:
-        """Resolve an imported module to one of the scanned source files."""
+        """Resolve an imported module to one of the scanned source files.
+
+        Vue components are resolved like TypeScript (``tsconfig``/``jsconfig`` aliases,
+        TypeScript extensions): their scripts may be written in either language.
+        """
+        if is_vue(importer.suffix):
+            return self._resolver.resolve(module, importer, source_files, source_dirs)
         return _resolve_relative(module, importer, source_files, self._resolution_extensions())

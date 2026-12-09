@@ -64,8 +64,63 @@ def source_file_index(
     return _cached_source_file_index(tuple(source_files), ignored_dirs)
 
 
+_REPORT_SEARCH_IGNORED = frozenset({".git", ".venv", "node_modules", "vendor", "bin", "obj"})
+
+
+def _path_parts(path: str) -> tuple[str, ...]:
+    return tuple(part for part in path.replace("\\", "/").split("/") if part)
+
+
+def locate_report_file(
+    filename: str,
+    report_sources: list[str],
+    source_roots: list[Path],
+) -> Path | None:
+    """Find the scanned file that a coverage-report entry describes.
+
+    Reports produced inside a container name files relative to container paths
+    (``<source>/work/src</source>`` + ``Billing/Pricing.php``). The entry is matched with
+    the file under ``source_roots`` that shares the longest path suffix with
+    ``<source>/<filename>`` (or ``filename`` alone). Returns ``None`` when no file has
+    that name or when two files match equally well.
+    """
+    wanted = [_path_parts(f"{source}/{filename}") for source in report_sources]
+    wanted.append(_path_parts(filename))
+    name = wanted[-1][-1] if wanted[-1] else ""
+    if not name:
+        return None
+    candidates = {
+        path.resolve()
+        for root in source_roots
+        if root.is_dir()
+        for path in root.rglob(name)
+        if path.is_file() and not _REPORT_SEARCH_IGNORED.intersection(path.parts)
+    }
+    best: list[Path] = []
+    best_length = 0
+    for candidate in sorted(candidates):
+        parts = candidate.parts
+        length = max(_common_suffix_length(parts, target) for target in wanted)
+        if length > best_length:
+            best, best_length = [candidate], length
+        elif length == best_length:
+            best.append(candidate)
+    return best[0] if len(best) == 1 else None
+
+
+def _common_suffix_length(left: tuple[str, ...], right: tuple[str, ...]) -> int:
+    length = 0
+    while length < min(len(left), len(right)) and left[-1 - length] == right[-1 - length]:
+        length += 1
+    return length
+
+
 class LanguageAdapter(ABC):
     """Source analysis and module resolution for one programming language."""
+
+    #: When true, coverage-report paths of this language are replaced by the matching
+    #: scanned file (see ``locate_report_file``): their tools usually run in containers.
+    locates_report_files: bool = False
 
     @property
     @abstractmethod

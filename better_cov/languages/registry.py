@@ -19,6 +19,9 @@ _ADAPTER_CLASSES: dict[str, str] = {
     "python": "better_cov.languages.python:PythonLanguageAdapter",
     "javascript": "better_cov.languages.javascript:JavaScriptLanguageAdapter",
     "typescript": "better_cov.languages.typescript:TypeScriptLanguageAdapter",
+    "java": "better_cov.languages.java:JavaLanguageAdapter",
+    "php": "better_cov.languages.php:PhpLanguageAdapter",
+    "csharp": "better_cov.languages.csharp:CSharpLanguageAdapter",
 }
 
 
