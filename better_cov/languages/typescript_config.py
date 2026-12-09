@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import cast
 
@@ -11,7 +12,8 @@ from better_cov.languages.base import source_file_index
 
 _TSCONFIG = "tsconfig.json"
 _JSCONFIG = "jsconfig.json"
-_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+# Vue components come last: a script module with the same stem wins, as before.
+_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue")
 _EXTENSION_REPLACEMENTS = {
     ".js": (".ts", ".tsx", ".js", ".jsx"),
     ".jsx": (".tsx", ".jsx"),
@@ -43,6 +45,8 @@ class TypeScriptConfigResolver:
         self._config_paths_cache: dict[
             tuple[Path, tuple[Path, ...]], tuple[Path, ...]
         ] = {}
+        self._configs_below_cache: dict[Path, tuple[Path, ...]] = {}
+        self._source_dir_configs_cache: dict[tuple[Path, ...], tuple[Path, ...]] = {}
 
     def resolve(
         self,
@@ -160,13 +164,39 @@ class TypeScriptConfigResolver:
             self._add_config_path(nearest, paths, seen)
         if not directory.is_dir() or self._has_node_modules(directory):
             return
-        for root, directories, names in os.walk(directory):
-            directories[:] = sorted(
-                name for name in directories if name.lower() != "node_modules"
-            )
-            config_name = _TSCONFIG if _TSCONFIG in names else _JSCONFIG
-            if config_name in names:
-                self._add_config_path(Path(root) / config_name, paths, seen)
+        for config in self._configs_below(directory):
+            self._add_config_path(config, paths, seen)
+
+    def _configs_below(self, directory: Path) -> tuple[Path, ...]:
+        """List the configs below a source directory, walking it once per resolver."""
+        cached = self._configs_below_cache.get(directory)
+        if cached is None:
+            found: list[Path] = []
+            for root, directories, names in os.walk(directory):
+                directories[:] = sorted(
+                    name for name in directories if name.lower() != "node_modules"
+                )
+                config_name = _TSCONFIG if _TSCONFIG in names else _JSCONFIG
+                if config_name in names:
+                    found.append(Path(root) / config_name)
+            cached = self._configs_below_cache[directory] = tuple(found)
+        return cached
+
+    def _source_dir_configs(self, source_dirs: tuple[Path, ...]) -> tuple[Path, ...]:
+        """Configs found under the source directories, references included, once.
+
+        They are the same for every importer. Adding them after an importer's own
+        configs while skipping those already seen gives the same list as expanding
+        them again, since a config already seen brought its references along.
+        """
+        cached = self._source_dir_configs_cache.get(source_dirs)
+        if cached is None:
+            paths: list[Path] = []
+            seen: set[Path] = set()
+            for source_dir in source_dirs:
+                self._configs_in_directory(source_dir, paths, seen)
+            cached = self._source_dir_configs_cache[source_dirs] = tuple(paths)
+        return cached
 
     def _config_paths(
         self, importer: Path, source_dirs: list[Path]
@@ -186,8 +216,10 @@ class TypeScriptConfigResolver:
             config = self._config_in(ancestor)
             if config is not None:
                 self._add_config_path(config, paths, seen)
-        for source_dir in normalized_source_dirs:
-            self._configs_in_directory(source_dir, paths, seen)
+        for config in self._source_dir_configs(normalized_source_dirs):
+            if config not in seen:
+                seen.add(config)
+                paths.append(config)
         result = tuple(paths)
         self._config_paths_cache[cache_key] = result
         return result
@@ -266,13 +298,21 @@ class TypeScriptConfigResolver:
         return _Config(base_url, rules, config.references, defines_base_url, defines_paths)
 
     def _config(self, path: Path, seen: frozenset[Path]) -> _Config:
-        """Load JSON5 config options, local extends, and project references."""
+        """Load JSON5 config options, local extends, and project references.
+
+        Files are re-read when their stat signature changes (``_read``), extended
+        configs included.
+        """
         path = self._normalize(path)
         if path in seen or self._has_node_modules(path):
             return _Config()
         raw = self._read(path)
         if raw is None:
             return _Config()
+        return self._merge_config(raw, path, seen)
+
+    def _merge_config(self, raw: dict[str, object], path: Path, seen: frozenset[Path]) -> _Config:
+        """Merge a config with its local extends and compiler options."""
         merged = self._merge_extended(raw, path, seen)
         merged = self._apply_compiler_options(raw, path, merged)
         return _Config(
@@ -393,9 +433,22 @@ class TypeScriptConfigResolver:
     @staticmethod
     def _normalize(path: Path) -> Path:
         """Normalize a path without requiring it to exist."""
-        return path.expanduser().resolve(strict=False)
+        return _normalized(path)
 
     @staticmethod
     def _has_node_modules(path: Path) -> bool:
         """Return whether a path contains a node_modules component."""
         return any(part.lower() == "node_modules" for part in path.parts)
+
+
+def _normalized(path: Path) -> Path:
+    """Resolve a path once: ``Path.resolve`` costs a system call per segment.
+
+    A relative path depends on the current directory, which is part of its cache key.
+    """
+    return _resolved(path, "" if path.is_absolute() else os.getcwd())
+
+
+@lru_cache(maxsize=65536)
+def _resolved(path: Path, cwd: str) -> Path:
+    return path.expanduser().resolve(strict=False)

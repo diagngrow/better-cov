@@ -222,25 +222,30 @@ def format_markdown_report(result: WeightedCoverageResult, top_n: int = _TOP_N) 
     else:
         badge = "🔴"
 
-    lines: list[str] = []
-    lines.append("<!-- better-cov-report -->")
-    lines.append("## 📊 Weighted Coverage Report")
-    lines.append("")
-    lines.append("| Metric | Value |")
-    lines.append("|--------|-------|")
-    lines.append(f"| {badge} Weighted score | **{score_pct:.1f}%** |")
-    lines.append(f"| Raw coverage | {raw_pct:.1f}% |")
-    lines.append(f"| Difference | {diff:+.1f}% |")
-    lines.append(f"| Functions | {result.total_functions} |")
-    lines.append(f"| Indicators | {', '.join(result.indicators) or 'none'} |")
+    lines: list[str] = [
+        "<!-- better-cov-report -->",
+        "## 📊 Weighted Coverage Report",
+        "",
+        "| Metric | Value |",
+        "|--------|-------|",
+        f"| {badge} Weighted score | **{score_pct:.1f}%** |",
+        f"| Raw coverage | {raw_pct:.1f}% |",
+        f"| Difference | {diff:+.1f}% |",
+        f"| Functions | {result.total_functions} |",
+        f"| Indicators | {', '.join(result.indicators) or 'none'} |",
+    ]
 
     if result.functions:
         top = result.functions[:top_n]
-        lines.append("")
-        lines.append(f"### Top {min(top_n, len(top))} most important functions")
-        lines.append("")
-        lines.append("| File | Function | Coverage | Importance |")
-        lines.append("|------|----------|----------|------------|")
+        lines.extend(
+            [
+                "",
+                f"### Top {min(top_n, len(top))} most important functions",
+                "",
+                "| File | Function | Coverage | Importance |",
+                "|------|----------|----------|------------|",
+            ]
+        )
         for fs in top:
             short_file = fs.file
             if len(short_file) > 40:
@@ -285,6 +290,14 @@ def export_json(result: WeightedCoverageResult, output_path: str | Path) -> None
                 "importance": ..., "indicator_scores": {...}
             },
             ...
+        ],
+        "files": [
+            {
+                "file": ..., "importance_percentile": ..., "line_rate": ...,
+                "lines_covered": ..., "lines_total": ..., "untested_core": ...,
+                "uncovered_functions": [...]
+            },
+            ...
         ]
     }
     """
@@ -314,6 +327,18 @@ def export_json(result: WeightedCoverageResult, output_path: str | Path) -> None
                 "indicator_scores": fs.indicator_scores,
             }
             for fs in result.functions
+        ],
+        "files": [
+            {
+                "file": fd.file,
+                "importance_percentile": fd.importance_percentile,
+                "line_rate": fd.line_rate,
+                "lines_covered": fd.lines_covered,
+                "lines_total": fd.lines_total,
+                "untested_core": fd.untested_core,
+                "uncovered_functions": fd.uncovered_functions,
+            }
+            for fd in result.files
         ],
     }
 

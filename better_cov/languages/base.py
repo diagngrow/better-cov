@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import lru_cache
@@ -24,6 +25,22 @@ class ImportReference:
     module: str
     symbols: tuple[str, ...] = ()
     level: int = 0
+
+    @property
+    def qualified_module(self) -> str:
+        """Module string passed to ``resolve_import``, relative dots included."""
+        return f"{'.' * self.level}{self.module}"
+
+
+@dataclass(frozen=True)
+class FileAnalysis:
+    """Imports extracted once from one source file.
+
+    ``readable`` is false when the file could not be read; such a file imports nothing.
+    """
+
+    imports: tuple[ImportReference, ...] = ()
+    readable: bool = True
 
 
 @lru_cache(maxsize=32)
@@ -48,8 +65,84 @@ def source_file_index(
     return _cached_source_file_index(tuple(source_files), ignored_dirs)
 
 
+_REPORT_SEARCH_IGNORED = frozenset({".git", ".venv", "node_modules", "vendor", "bin", "obj"})
+
+
+def _path_parts(path: str) -> tuple[str, ...]:
+    return tuple(part for part in path.replace("\\", "/").split("/") if part)
+
+
+class ReportFileLocator:
+    """Find the scanned files that coverage-report entries describe.
+
+    Reports produced inside a container name files relative to container paths
+    (``<source>/work/src</source>`` + ``Billing/Pricing.php``). An entry is matched with
+    the file under the source roots that shares the longest path suffix with
+    ``<source>/<filename>`` (or ``filename`` alone); ``None`` when no file has that
+    name or when two files match equally well. The roots are indexed by file name
+    once, on first use, without descending into ignored directories.
+    """
+
+    def __init__(self, report_sources: list[str], source_roots: list[Path]) -> None:
+        self._report_sources = list(report_sources)
+        self._source_roots = list(source_roots)
+        self._index: dict[str, tuple[Path, ...]] | None = None
+
+    def locate(self, filename: str) -> Path | None:
+        """Return the scanned file matching a report entry, if exactly one does."""
+        wanted = [_path_parts(f"{source}/{filename}") for source in self._report_sources]
+        wanted.append(_path_parts(filename))
+        name = wanted[-1][-1] if wanted[-1] else ""
+        if not name:
+            return None
+        best: list[Path] = []
+        best_length = 0
+        for candidate in sorted(set(self._files_by_name().get(name, ()))):
+            length = max(_common_suffix_length(candidate.parts, target) for target in wanted)
+            if length > best_length:
+                best, best_length = [candidate], length
+            elif length == best_length:
+                best.append(candidate)
+        return best[0] if len(best) == 1 else None
+
+    def _files_by_name(self) -> dict[str, tuple[Path, ...]]:
+        if self._index is None:
+            index: dict[str, list[Path]] = {}
+            for root in self._source_roots:
+                if not root.is_dir():
+                    continue
+                for current, directories, names in os.walk(root):
+                    directories[:] = [
+                        name for name in directories if name not in _REPORT_SEARCH_IGNORED
+                    ]
+                    for name in names:
+                        index.setdefault(name, []).append(Path(current, name).resolve())
+            self._index = {name: tuple(paths) for name, paths in index.items()}
+        return self._index
+
+
+def locate_report_file(
+    filename: str,
+    report_sources: list[str],
+    source_roots: list[Path],
+) -> Path | None:
+    """Locate one report entry (see ``ReportFileLocator``, which indexes once for many)."""
+    return ReportFileLocator(report_sources, source_roots).locate(filename)
+
+
+def _common_suffix_length(left: tuple[str, ...], right: tuple[str, ...]) -> int:
+    length = 0
+    while length < min(len(left), len(right)) and left[-1 - length] == right[-1 - length]:
+        length += 1
+    return length
+
+
 class LanguageAdapter(ABC):
     """Source analysis and module resolution for one programming language."""
+
+    #: When true, coverage-report paths of this language are replaced by the matching
+    #: scanned file (see ``locate_report_file``): their tools usually run in containers.
+    locates_report_files: bool = False
 
     @property
     @abstractmethod
@@ -73,6 +166,17 @@ class LanguageAdapter(ABC):
         """Map exported names to local symbol names."""
         return {}
 
+    def analysis_snapshot(self, source: str, suffix: str) -> object | None:
+        """Return a picklable copy of what this adapter cached about ``source``.
+
+        Worker processes send it back so that the main process does not parse the
+        same file again (for function ranges or exports). ``None``: nothing to share.
+        """
+        return None
+
+    def restore_analysis(self, snapshot: object) -> None:
+        """Store a snapshot returned by ``analysis_snapshot`` in a worker process."""
+
     @abstractmethod
     def resolve_import(
         self,
@@ -82,3 +186,20 @@ class LanguageAdapter(ABC):
         source_dirs: list[Path],
     ) -> Path | None:
         """Resolve an imported module to one of the scanned source files."""
+
+    def resolve_targets(
+        self,
+        module: str,
+        importer: Path,
+        source_files: list[Path],
+        source_dirs: list[Path],
+    ) -> list[Path]:
+        """Resolve an imported module to every scanned source file it stands for.
+
+        Most languages map a module to one file: the default wraps ``resolve_import``.
+        An adapter whose module may stand for several files (the parts of a C# partial
+        type) overrides it. The result depends only on the module string, the importer's
+        real directory and its suffix, and lists distinct files in a stable order.
+        """
+        resolved = self.resolve_import(module, importer, source_files, source_dirs)
+        return [] if resolved is None else [resolved]
