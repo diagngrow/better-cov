@@ -11,11 +11,12 @@ string. Since the defining files are only known once every scanned file is index
 types, where ``<digest>`` hashes the file text. ``resolve_targets`` indexes the
 declarations of every scanned ``.cs`` file once and returns every distinct file defining
 a type used by the text with that digest, sorted: all the parts of a partial type, however
-many files declare them. A module string thus depends on the file text only, and the
-resolution on the importer's directory only (where a type is declared by several
-projects, the nearest definition wins), which keeps the resolution cache of the indicator
-correct. ``global using`` directives apply to the project (the nearest ``.csproj``
-directory) that declares them, never to the other projects of the scan.
+many files and folders of one project declare them. A module string thus depends on the
+file text only, and the resolution on the importer's directory only (where a full name is
+declared by several projects, the importer's project, or else the nearest one, wins),
+which keeps the resolution cache of the indicator correct. ``global using`` directives
+apply to the project (the nearest ``.csproj`` directory) that declares them, never to the
+other projects of the scan.
 """
 
 from __future__ import annotations
@@ -377,18 +378,33 @@ class _Project:
             if name is None or name in model.declared:
                 continue
             candidates = [path for path in self.types[name] if path not in own]
-            found.update(dict.fromkeys(self._nearest(candidates, directory.parts)))
+            found.update(dict.fromkeys(self._nearest(candidates, directory)))
         return tuple(found)
 
-    def _nearest(self, candidates: list[Path], directory: tuple[str, ...]) -> list[Path]:
-        """Keep the files of a type defined several times that are closest to the
-        importer: the parts of a partial type, or the type of the importer's own project
-        when several projects declare the same full name."""
-        if len(candidates) <= 1:
+    def _nearest(self, candidates: list[Path], directory: Path) -> list[Path]:
+        """Keep the files declaring the type in the project nearest to the importer.
+
+        Files are grouped by project (nearest ``.csproj`` directory, files outside any
+        project forming one group): every part of a partial type belongs to the same
+        group, whatever its folder, and is kept. Only when several projects declare the
+        same full name does the importer's own project win, or else the project whose
+        files share the longest folder prefix with the importer (ties keep them all).
+        """
+        groups: dict[Path | None, list[Path]] = {}
+        for path in candidates:
+            groups.setdefault(self._project_dir(path.parent), []).append(path)
+        if len(groups) <= 1:
             return candidates
-        depths = [_shared_depth(self._folder(path), directory) for path in candidates]
-        best = max(depths)
-        return [path for path, depth in zip(candidates, depths, strict=True) if depth == best]
+        own = self._project_dir(directory)
+        if own is not None and own in groups:
+            return groups[own]
+        parts = directory.parts
+        depths = {
+            key: max(_shared_depth(self._folder(path), parts) for path in files)
+            for key, files in groups.items()
+        }
+        best = max(depths.values())
+        return [path for key, files in groups.items() if depths[key] == best for path in files]
 
     def _folder(self, path: Path) -> tuple[str, ...]:
         if path not in self._folders:

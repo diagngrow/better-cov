@@ -7,6 +7,7 @@ for the whole file that declares it: imports produce file-level references.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -190,7 +191,9 @@ def _nearest(candidates: tuple[Path, ...], importer: Path) -> Path:
 #
 # A module is a directory holding ``pom.xml`` (Maven) or ``build.gradle(.kts)`` (Gradle).
 # Its identity is ``("maven", groupId, artifactId)`` or ``("gradle", settings dir, project
-# path)``; the identities of its dependencies are read from the same build file.
+# path)``; the identities of its dependencies are read from the same build file. Literal
+# Gradle paths (``project(':core-lib')``) match exactly; only type-safe accessors
+# (``projects.coreLib``) ignore case, ``-`` and ``_``.
 
 _POM = "pom.xml"
 _GRADLE_BUILDS = ("build.gradle", "build.gradle.kts")
@@ -211,11 +214,20 @@ _Parsed = TypeVar("_Parsed")
 
 @dataclass(frozen=True)
 class _MavenPom:
-    """Identity and in-tree dependency candidates of a ``pom.xml``."""
+    """Identity, in-tree dependency candidates and aggregated modules of a ``pom.xml``."""
 
     group_id: str | None
     artifact_id: str | None
     dependencies: tuple[tuple[str, str], ...]
+    modules: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _GradleReference:
+    """A ``project(':x')`` path, or a ``projects.x`` accessor converted to a path."""
+
+    path: str
+    accessor: bool
 
 
 @dataclass(frozen=True)
@@ -268,7 +280,19 @@ def _parse_pom(pom: Path) -> _MavenPom | None:
         artifact = _child_text(dependency, "artifactId")
         if dependency_group and artifact:
             dependencies.append((dependency_group, artifact))
-    return _MavenPom(group, _child_text(root, "artifactId"), tuple(dependencies))
+    block = _child(root, "modules")
+    modules = tuple(
+        (module.text or "").strip()
+        for module in (() if block is None else block)
+        if _local_name(module.tag) == "module" and (module.text or "").strip()
+    )
+    return _MavenPom(group, _child_text(root, "artifactId"), tuple(dependencies), modules)
+
+
+def _aggregated_module(pom_dir: Path, entry: str) -> Path:
+    """Return the directory of a ``<module>`` entry, which may also name a POM file."""
+    candidate = Path(os.path.normpath(pom_dir / entry))
+    return candidate.parent if candidate.suffix == ".xml" else candidate
 
 
 def _gradle_source(path: Path) -> str | None:
@@ -287,7 +311,7 @@ def _absolute_project_path(path: str, current: str = ":") -> str:
 
 
 def _gradle_key(path: str) -> str:
-    """Normalise a project path so that ``projects.myLib`` matches ``:my-lib``."""
+    """Normalise an accessor path so that ``projects.myLib`` matches ``:my-lib``."""
     return path.replace("-", "").replace("_", "").lower()
 
 
@@ -306,14 +330,17 @@ def _parse_gradle_settings(settings: Path) -> _GradleSettings | None:
     return _GradleSettings({directory: path for path, directory in sorted(directories.items())})
 
 
-def _parse_gradle_dependencies(build: Path) -> tuple[str, ...] | None:
+def _parse_gradle_dependencies(build: Path) -> tuple[_GradleReference, ...] | None:
     """Return the raw ``project(...)`` paths and ``projects.x`` accessors of a build file."""
     source = _gradle_source(build)
     if source is None:
         return None
-    paths = list(_GRADLE_PROJECT_DEPENDENCY.findall(source))
-    paths.extend(":" + accessor.strip(".").replace(".", ":") for accessor in _GRADLE_ACCESSOR.findall(source))
-    return tuple(paths)
+    references = [_GradleReference(path, False) for path in _GRADLE_PROJECT_DEPENDENCY.findall(source)]
+    references.extend(
+        _GradleReference(":" + accessor.strip(".").replace(".", ":"), True)
+        for accessor in _GRADLE_ACCESSOR.findall(source)
+    )
+    return tuple(references)
 
 
 class _SignatureCache:
@@ -346,7 +373,7 @@ class _BuildFiles:
     def settings(self, path: Path) -> _GradleSettings | None:
         return self._settings.get(path, _parse_gradle_settings)
 
-    def gradle_dependencies(self, path: Path) -> tuple[str, ...]:
+    def gradle_dependencies(self, path: Path) -> tuple[_GradleReference, ...]:
         return self._gradle_builds.get(path, _parse_gradle_dependencies) or ()
 
 
@@ -371,6 +398,7 @@ class _ModuleGraph:
         self._modules: dict[Path, Path | None] = {}
         self._settings_dirs: dict[Path, Path | None] = {}
         self._by_identity: dict[ModuleKey, tuple[Path, ...]] | None = None
+        self._by_accessor: dict[ModuleKey, tuple[Path, ...]] = {}
         self._reachable: dict[Path, frozenset[Path]] = {}
 
     def module_of(self, directory: Path) -> Path | None:
@@ -411,14 +439,15 @@ class _ModuleGraph:
         relative = module.relative_to(base).parts
         return base, ":" + ":".join(relative)
 
-    def _gradle_directory(self, base: Path, path: str) -> Path:
-        """Return the directory of a Gradle project path, declared or conventional."""
-        key = _gradle_key(path)
+    def _gradle_directory(self, base: Path, reference: _GradleReference) -> Path:
+        """Return the directory of a Gradle project reference, declared or conventional."""
+        normalise: Callable[[str], str] = _gradle_key if reference.accessor else str
+        key = normalise(reference.path)
         settings = self._gradle_settings(base)
         for directory, declared in () if settings is None else settings.project_paths.items():
-            if _gradle_key(declared) == key:
+            if normalise(declared) == key:
                 return directory
-        return base.joinpath(*path.strip(":").split(":"))
+        return base.joinpath(*reference.path.strip(":").split(":"))
 
     def identity(self, module: Path) -> ModuleKey | None:
         build = _build_file(module)
@@ -430,7 +459,7 @@ class _ModuleGraph:
                 return None
             return ("maven", pom.group_id, pom.artifact_id)
         base, path = self._gradle_project(module)
-        return ("gradle", str(base), _gradle_key(path))
+        return ("gradle", str(base), path)
 
     def _dependencies(self, module: Path) -> Iterator[Path]:
         """Yield the module directories a module depends on directly."""
@@ -445,23 +474,67 @@ class _ModuleGraph:
             return
         base, current = self._gradle_project(module)
         for raw in self._build_files.gradle_dependencies(build):
-            path = _absolute_project_path(raw, current)
-            yield from identities.get(("gradle", str(base), _gradle_key(path)), ())
+            reference = _GradleReference(_absolute_project_path(raw.path, current), raw.accessor)
+            if reference.accessor:
+                yield from self._by_accessor.get(("gradle", str(base), _gradle_key(reference.path)), ())
+            else:
+                yield from identities.get(("gradle", str(base), reference.path), ())
             # A project without scanned sources still passes its dependencies on.
-            directory = self._gradle_directory(base, path)
+            directory = self._gradle_directory(base, reference)
             if _build_file(directory) is not None:
                 yield directory
 
+    def _aggregators(self, modules: set[Path]) -> list[Path]:
+        """Return the scanned modules and every ancestor directory holding a ``pom.xml``."""
+        seen: set[Path] = set()
+        found: list[Path] = []
+        for module in modules:
+            directory = module
+            while directory not in seen:
+                seen.add(directory)
+                if (directory / _POM).is_file():
+                    found.append(directory)
+                if directory.parent == directory:
+                    break
+                directory = directory.parent
+        return found
+
+    def _with_maven_modules(self, modules: set[Path]) -> set[Path]:
+        """Add the Maven modules aggregated above or below the scanned ones, sources or not.
+
+        A ``pom.xml`` module without scanned ``.java`` files still passes its dependencies on.
+        """
+        result = set(modules)
+        pending = self._aggregators(modules)
+        while pending:
+            directory = pending.pop()
+            pom = self._build_files.pom(directory / _POM)
+            for entry in () if pom is None else pom.modules:
+                child = _aggregated_module(directory, entry)
+                if child not in result and (child / _POM).is_file():
+                    result.add(child)
+                    pending.append(child)
+        return result
+
     def _identities(self) -> dict[ModuleKey, tuple[Path, ...]]:
-        """Map the identity of every module holding a scanned file to its directories."""
+        """Map the identity of every known module to its directories.
+
+        Known modules hold a scanned file or are aggregated by a ``pom.xml`` ``<modules>``.
+        """
         if self._by_identity is None:
-            modules = {self.module_of(source_file.parent) for source_file in self._source_files}
+            scanned = {self.module_of(source_file.parent) for source_file in self._source_files}
+            modules = self._with_maven_modules({m for m in scanned if m is not None})
             found: dict[ModuleKey, list[Path]] = {}
-            for module in sorted(m for m in modules if m is not None):
+            accessors: dict[ModuleKey, list[Path]] = {}
+            for module in sorted(modules):
                 key = self.identity(module)
-                if key is not None:
-                    found.setdefault(key, []).append(module)
+                if key is None:
+                    continue
+                found.setdefault(key, []).append(module)
+                if key[0] == "gradle":
+                    accessors.setdefault((*key[:2], _gradle_key(key[2])), []).append(module)
             self._by_identity = {key: tuple(paths) for key, paths in found.items()}
+            self._by_accessor = {key: tuple(paths) for key, paths in accessors.items()}
         return self._by_identity
 
     def reachable(self, module: Path) -> frozenset[Path]:

@@ -26,7 +26,18 @@ _ResolutionKey = tuple[str, str, Path, str]
 _IGNORED_DIRS = frozenset({".git", ".venv", "node_modules"})
 _Signature = tuple[tuple[str, int, int], ...]
 # Besides ``*.csproj``: files read by the adapters to resolve imports.
-_PROJECT_FILE_NAMES = frozenset({"tsconfig.json", "jsconfig.json", "composer.json"})
+_PROJECT_FILE_NAMES = frozenset(
+    {
+        "tsconfig.json",
+        "jsconfig.json",
+        "composer.json",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+    }
+)
 
 
 def _signature(source_files: list[Path]) -> _Signature:
@@ -143,7 +154,8 @@ class ImportCountIndicator(ImportanceIndicator):
         """Scan source directories and return normalized scores per symbol.
 
         The result is kept per directory list while the scanned files and the project
-        files that steer resolution (``tsconfig.json``, ``composer.json``, ``.csproj``…)
+        files that steer resolution (``tsconfig.json``, ``composer.json``, ``pom.xml``, Gradle
+        build and settings files, ``.csproj``…)
         are unchanged (same paths, sizes and modification times): the CLI computes it
         before parsing the coverage report, which then reuses the files analysed in
         parallel.
