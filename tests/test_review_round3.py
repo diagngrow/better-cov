@@ -51,9 +51,17 @@ def test_report_files_without_methods_are_listed(tmp_path, monkeypatch, capsys) 
     assert main(["--coverage-xml", "jacoco.xml", "--source-dirs", "src",
                  "--language", "java", "--output", "out.json"]) == 0
 
-    files = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))["files"]
+    data = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    files = data["files"]
     assert [item["file"] for item in files] == ["com/acme/Marker.java", "com/acme/Pricing.java"]
+    # The file's lines come from its sourcefile counter (1 of 4) ...
     assert (files[1]["lines_covered"], files[1]["lines_total"]) == (1, 4)
+    assert files[1]["line_rate"] == 0.25
+    # ... while the method keeps its own counter (1 of 1) and drives the weighted score.
+    compute = next(item for item in data["functions"] if item["function"] == "Pricing.compute")
+    assert (compute["line_rate"], compute["lines_covered"], compute["lines_total"]) == (1.0, 1, 1)
+    assert data["score"]["weighted"] == 1.0
+    assert data["score"]["raw"] == 1.0
 
 
 def test_an_existing_absolute_report_path_is_kept(tmp_path) -> None:
