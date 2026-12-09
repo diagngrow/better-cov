@@ -24,7 +24,7 @@ _DEFAULT_LANG = "js"
 _SCRIPT = re.compile(
     r"<!--.*?(?:-->|\Z)"
     r"|<script\b(?P<attrs>(?:[^>\"']|\"[^\"]*\"|'[^']*')*?)(?:/>|>(?P<body>.*?)</script\s*>)"
-    r"|<[a-z][^\s/>\"']*(?:[^>\"']|\"[^\"]*\"|'[^']*')*>",
+    r"|<[a-z][^\s/>\"']*(?:[\s/](?:[^>\"']|\"[^\"]*\"|'[^']*')*)?>",
     re.DOTALL | re.IGNORECASE,
 )
 _LANG = re.compile(r"""\blang\s*=\s*["']?(?P<lang>[a-z]+)""", re.IGNORECASE)

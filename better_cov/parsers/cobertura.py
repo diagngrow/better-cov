@@ -405,5 +405,8 @@ def _report_filename(filename: str, language: str, locator: ReportFileLocator) -
     adapter = detect_language_adapter(filename, language)
     if adapter is None or not adapter.locates_report_files:
         return filename
+    if Path(filename).is_absolute() and Path(filename).is_file():
+        # A path that exists as written is not a container path: keep it.
+        return filename
     located = locator.locate(filename)
     return str(located) if located is not None else filename

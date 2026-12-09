@@ -129,6 +129,13 @@ def compute_weighted_coverage(
             functions=[],
             source_dirs=source_dirs,
             indicators=[ic.indicator.name for ic in indicator_configs],
+            files=_aggregate_files(
+                [],
+                [],
+                percentile_threshold=untested_core_percentile,
+                coverage_threshold=untested_core_coverage,
+                file_lines=file_lines,
+            ),
         )
 
     indicator_scores_map: dict[str, dict[str, float]] = {}
@@ -225,11 +232,14 @@ def _aggregate_files(
     """Aggregate functions per report file and flag the untested core.
 
     ``function_scores`` and ``raw_importances`` must be in report order: it breaks
-    ties between equally imported uncovered functions.
+    ties between equally imported uncovered functions. Report files without any
+    function (``file_lines`` only, e.g. a JaCoCo marker interface) are ranked too.
     """
     grouped: dict[str, list[tuple[FunctionScore, float]]] = {}
     for score, raw_importance in zip(function_scores, raw_importances):
         grouped.setdefault(score.file, []).append((score, raw_importance))
+    for path in file_lines or {}:
+        grouped.setdefault(path, [])
 
     file_importances = {
         path: sum(raw for _, raw in entries) for path, entries in grouped.items()

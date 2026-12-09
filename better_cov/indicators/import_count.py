@@ -43,6 +43,22 @@ def _signature(source_files: list[Path]) -> _Signature:
 
 
 @lru_cache(maxsize=65536)
+def _parent_project_files(root: Path) -> list[Path]:
+    """Project files directly in the parent directories of a source root."""
+    found: list[Path] = []
+    for parent in root.parents:
+        try:
+            names = os.listdir(parent)
+        except OSError:
+            continue
+        found.extend(
+            parent / name
+            for name in names
+            if name in _PROJECT_FILE_NAMES or name.lower().endswith(".csproj")
+        )
+    return found
+
+
 def _real_parent(importer: Path) -> Path:
     return Path(os.path.realpath(importer)).parent
 
@@ -292,9 +308,12 @@ class ImportCountIndicator(ImportanceIndicator):
         return files
 
     def _project_files(self, roots: list[Path]) -> list[Path]:
-        """Project files below the roots whose content changes how imports resolve."""
+        """Project files whose content changes how imports resolve: below the roots, and
+        in their parent directories (a ``tsconfig.json`` or ``composer.json`` above
+        ``src/`` applies to it)."""
         found: list[Path] = []
         for root in roots:
+            found.extend(_parent_project_files(root))
             if not root.is_dir():
                 continue
             for current, directories, names in os.walk(root):
