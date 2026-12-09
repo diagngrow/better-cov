@@ -45,6 +45,11 @@ class TypeScriptConfigResolver:
         self._config_paths_cache: dict[
             tuple[Path, tuple[Path, ...]], tuple[Path, ...]
         ] = {}
+        self._configs_below_cache: dict[Path, tuple[Path, ...]] = {}
+        self._source_dir_configs_cache: dict[tuple[Path, ...], tuple[Path, ...]] = {}
+        self._merged_cache: dict[
+            tuple[Path, frozenset[Path]], tuple[dict[str, object], _Config]
+        ] = {}
 
     def resolve(
         self,
@@ -162,13 +167,39 @@ class TypeScriptConfigResolver:
             self._add_config_path(nearest, paths, seen)
         if not directory.is_dir() or self._has_node_modules(directory):
             return
-        for root, directories, names in os.walk(directory):
-            directories[:] = sorted(
-                name for name in directories if name.lower() != "node_modules"
-            )
-            config_name = _TSCONFIG if _TSCONFIG in names else _JSCONFIG
-            if config_name in names:
-                self._add_config_path(Path(root) / config_name, paths, seen)
+        for config in self._configs_below(directory):
+            self._add_config_path(config, paths, seen)
+
+    def _configs_below(self, directory: Path) -> tuple[Path, ...]:
+        """List the configs below a source directory, walking it once per resolver."""
+        cached = self._configs_below_cache.get(directory)
+        if cached is None:
+            found: list[Path] = []
+            for root, directories, names in os.walk(directory):
+                directories[:] = sorted(
+                    name for name in directories if name.lower() != "node_modules"
+                )
+                config_name = _TSCONFIG if _TSCONFIG in names else _JSCONFIG
+                if config_name in names:
+                    found.append(Path(root) / config_name)
+            cached = self._configs_below_cache[directory] = tuple(found)
+        return cached
+
+    def _source_dir_configs(self, source_dirs: tuple[Path, ...]) -> tuple[Path, ...]:
+        """Configs found under the source directories, references included, once.
+
+        They are the same for every importer. Adding them after an importer's own
+        configs while skipping those already seen gives the same list as expanding
+        them again, since a config already seen brought its references along.
+        """
+        cached = self._source_dir_configs_cache.get(source_dirs)
+        if cached is None:
+            paths: list[Path] = []
+            seen: set[Path] = set()
+            for source_dir in source_dirs:
+                self._configs_in_directory(source_dir, paths, seen)
+            cached = self._source_dir_configs_cache[source_dirs] = tuple(paths)
+        return cached
 
     def _config_paths(
         self, importer: Path, source_dirs: list[Path]
@@ -188,8 +219,10 @@ class TypeScriptConfigResolver:
             config = self._config_in(ancestor)
             if config is not None:
                 self._add_config_path(config, paths, seen)
-        for source_dir in normalized_source_dirs:
-            self._configs_in_directory(source_dir, paths, seen)
+        for config in self._source_dir_configs(normalized_source_dirs):
+            if config not in seen:
+                seen.add(config)
+                paths.append(config)
         result = tuple(paths)
         self._config_paths_cache[cache_key] = result
         return result
@@ -268,13 +301,27 @@ class TypeScriptConfigResolver:
         return _Config(base_url, rules, config.references, defines_base_url, defines_paths)
 
     def _config(self, path: Path, seen: frozenset[Path]) -> _Config:
-        """Load JSON5 config options, local extends, and project references."""
+        """Load JSON5 config options, local extends, and project references.
+
+        A merged config is reused while the file is unchanged (``_read`` checks its
+        stat signature and returns the same object until then).
+        """
         path = self._normalize(path)
         if path in seen or self._has_node_modules(path):
             return _Config()
         raw = self._read(path)
         if raw is None:
             return _Config()
+        key = (path, seen)
+        cached = self._merged_cache.get(key)
+        if cached is not None and cached[0] is raw:
+            return cached[1]
+        config = self._merge_config(raw, path, seen)
+        self._merged_cache[key] = (raw, config)
+        return config
+
+    def _merge_config(self, raw: dict[str, object], path: Path, seen: frozenset[Path]) -> _Config:
+        """Merge a config with its local extends and compiler options."""
         merged = self._merge_extended(raw, path, seen)
         merged = self._apply_compiler_options(raw, path, merged)
         return _Config(

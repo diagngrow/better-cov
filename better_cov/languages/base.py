@@ -144,6 +144,17 @@ class LanguageAdapter(ABC):
         """Map exported names to local symbol names."""
         return {}
 
+    def analysis_snapshot(self, source: str, suffix: str) -> object | None:
+        """Return a picklable copy of what this adapter cached about ``source``.
+
+        Worker processes send it back so that the main process does not parse the
+        same file again (for function ranges or exports). ``None``: nothing to share.
+        """
+        return None
+
+    def restore_analysis(self, snapshot: object) -> None:
+        """Store a snapshot returned by ``analysis_snapshot`` in a worker process."""
+
     @abstractmethod
     def resolve_import(
         self,

@@ -56,6 +56,23 @@ def analyse_source_file(
     return analysis
 
 
+def analyse_in_worker(
+    source_file: Path,
+    language: str,
+    cache: AnalysisCache | None = None,
+) -> tuple[FileAnalysis, object | None]:
+    """Analyse a file in a worker process, with what its adapter learned on the way."""
+    analysis = analyse_source_file(source_file, language, cache)
+    adapter = detect_language_adapter(source_file, language)
+    source = read_source(source_file) if adapter is not None and analysis.readable else None
+    snapshot = (
+        adapter.analysis_snapshot(source, source_file.suffix.lower())
+        if adapter is not None and source is not None
+        else None
+    )
+    return analysis, snapshot
+
+
 def _extract(source: str, suffix: str, adapter: LanguageAdapter | None) -> FileAnalysis:
     imports = tuple(adapter.extract_imports(source, suffix)) if adapter else ()
     return FileAnalysis(imports=imports)
@@ -78,13 +95,24 @@ class ImportCountIndicator(ImportanceIndicator):
         self.language = language
         self.jobs = jobs
         self.cache = AnalysisCache(Path(cache_dir)) if cache_dir is not None else None
+        self._results: dict[tuple[str, ...], dict[str, float]] = {}
 
     @property
     def name(self) -> str:
         return "import_count"
 
     def compute(self, source_dirs: list[str]) -> dict[str, float]:
-        """Scan source directories and return normalized scores per symbol."""
+        """Scan source directories and return normalized scores per symbol.
+
+        The result is kept per directory list: the CLI computes it before parsing the
+        coverage report, so that the report reuses the files analysed in parallel.
+        """
+        key = tuple(source_dirs)
+        if key not in self._results:
+            self._results[key] = self._compute(source_dirs)
+        return dict(self._results[key])
+
+    def _compute(self, source_dirs: list[str]) -> dict[str, float]:
         roots = [Path(source_dir).resolve() for source_dir in source_dirs]
         adapters = get_language_adapters(self.language)
         source_files = self._collect_source_files(roots, adapters)
@@ -110,15 +138,21 @@ class ImportCountIndicator(ImportanceIndicator):
 
             chunksize = max(1, len(distinct) // (jobs * 4))
             with ProcessPoolExecutor(max_workers=jobs) as executor:
-                results = list(
+                outcomes = list(
                     executor.map(
-                        analyse_source_file,
+                        analyse_in_worker,
                         distinct,
                         repeat(self.language),
                         repeat(self.cache),
                         chunksize=chunksize,
                     )
                 )
+            results = []
+            for path, (analysis, snapshot) in zip(distinct, outcomes):
+                adapter = detect_language_adapter(path, self.language)
+                if adapter is not None and snapshot is not None:
+                    adapter.restore_analysis(snapshot)
+                results.append(analysis)
         return dict(zip(distinct, results))
 
     def _references(

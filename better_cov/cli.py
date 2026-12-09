@@ -204,6 +204,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     args = _resolve_args(args)
 
+    indicator = ImportCountIndicator(
+        language=args.language,
+        jobs=args.jobs,
+        cache_dir=args.cache_dir,
+    )
+    if Path(args.coverage_xml).is_file():
+        # Analyse the sources first, in parallel: the report then reuses those analyses.
+        indicator.compute(args.source_dirs)
+
     try:
         functions = parse_coverage_xml(
             args.coverage_xml,
@@ -221,14 +230,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     indicators = [
-        IndicatorConfig(
-            indicator=ImportCountIndicator(
-                language=args.language,
-                jobs=args.jobs,
-                cache_dir=args.cache_dir,
-            ),
-            weight=1.0,
-        ),
+        IndicatorConfig(indicator=indicator, weight=1.0),
     ]
 
     result = compute_weighted_coverage(

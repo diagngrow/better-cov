@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterator
+from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
+from typing import cast
 
 import tree_sitter_javascript
 import tree_sitter_typescript
-from tree_sitter import Language, Node, Parser, Tree
+from tree_sitter import Language, Node, Parser, Query, QueryCursor, Tree
 
 from better_cov.languages.base import (
     FunctionRange,
@@ -31,6 +35,11 @@ _FUNCTIONS = {
     "generator_function_declaration",
     "method_definition",
 }
+_FUNCTION_TYPES = frozenset(_FUNCTIONS)
+_IMPORT_TYPES = frozenset({"import_statement", "export_statement", "call_expression"})
+_EXPORT_TYPES = frozenset({"export_statement", "assignment_expression"})
+# One query per grammar for all three extractions: compiled queries are large in memory.
+_SEARCHED_TYPES = _FUNCTION_TYPES | _IMPORT_TYPES | _EXPORT_TYPES
 _TYPE_CONTEXTS = {
     "ambient_declaration",
     "interface_declaration",
@@ -71,6 +80,24 @@ def _nodes(root: Node) -> Iterator[Node]:
         node = stack.pop()
         yield node
         stack.extend(reversed(node.named_children))
+
+
+@cache
+def _query(language: Language, types: frozenset[str]) -> Query:
+    """Compile a query capturing every node of the given types."""
+    return Query(language, " ".join(f"({node_type}) @node" for node_type in sorted(types)))
+
+
+def _nodes_of_types(tree: Tree, types: frozenset[str]) -> list[Node]:
+    """Return the nodes of the given types in source order, like ``_nodes`` filtered.
+
+    The tree is searched by a Tree-sitter query, in C, instead of visiting every node
+    from Python. Sorting by start then by decreasing end puts a node before the nodes
+    it contains, which is the pre-order of ``_nodes``.
+    """
+    captures = QueryCursor(_query(tree.language, types)).captures(tree.root_node)
+    found = captures.get("node", [])
+    return sorted(found, key=lambda node: (node.start_byte, -node.end_byte))
 
 
 def _string(node: Node | None, data: bytes) -> str:
@@ -178,11 +205,11 @@ def _has_body(node: Node) -> bool:
     return _field(node, "body") is not None
 
 
-def _ranges(tree: Tree, data: bytes) -> list[FunctionRange]:
-    """Extract function ranges from a parsed source tree."""
+def _ranges(nodes: list[Node], data: bytes) -> list[FunctionRange]:
+    """Extract function ranges from the searched nodes, in source order."""
     result: list[FunctionRange] = []
-    for node in _nodes(tree.root_node):
-        if node.type not in _FUNCTIONS or not _has_body(node):
+    for node in nodes:
+        if node.type not in _FUNCTION_TYPES or not _has_body(node):
             continue
         name = _function_name(node, data)
         if not name:
@@ -372,14 +399,14 @@ def _call_reference(node: Node, data: bytes) -> ImportReference | None:
 
 
 def _imports(
-    tree: Tree,
+    nodes: list[Node],
     data: bytes,
     *,
     typescript: bool = False,
 ) -> list[ImportReference]:
-    """Extract runtime imports and re-exports from a parsed source tree."""
+    """Extract runtime imports and re-exports from the searched nodes, in source order."""
     result: list[ImportReference] = []
-    for node in _nodes(tree.root_node):
+    for node in nodes:
         reference = None
         if node.type == "import_statement":
             reference = _import_reference(node, data, typescript)
@@ -506,14 +533,14 @@ def _assignment_exports(node: Node, data: bytes) -> dict[str, str]:
 
 
 def _export_map(
-    tree: Tree,
+    nodes: list[Node],
     data: bytes,
     *,
     typescript: bool = False,
 ) -> dict[str, str]:
-    """Map exported names to local names in a parsed source tree."""
+    """Map exported names to local names from the searched nodes, in source order."""
     exports: dict[str, str] = {}
-    for node in _nodes(tree.root_node):
+    for node in nodes:
         if node.type == "export_statement":
             exports.update(_export_statement_map(node, data, typescript))
         elif node.type == "assignment_expression":
@@ -536,6 +563,71 @@ def _resolve_relative(module: str, importer: Path, source_files: list[Path], ext
         if match is not None:
             return match
     return None
+
+
+_VUE = "vue"
+
+
+@dataclass(frozen=True)
+class _Extraction:
+    """Everything better-cov reads from one JS/TS/Vue source, from a single parse."""
+
+    ranges: tuple[FunctionRange, ...]
+    imports: tuple[ImportReference, ...]
+    exports: tuple[tuple[str, str], ...]
+
+
+_EXTRACTIONS: dict[tuple[bytes, str], _Extraction] = {}
+_EXTRACTIONS_LIMIT = 4096
+
+
+def _extraction(source: str, lang: str) -> _Extraction:
+    """Parse a source once and extract its function ranges, imports and exports.
+
+    The coverage report needs the ranges, the importance indicator the imports and the
+    exports of imported files: caching the small result (not the syntax trees, nor the
+    text, which is keyed by its digest) parses each file once per process. ``lang`` is
+    ``"vue"`` for a component, whose script blocks are parsed at the rows of the
+    ``.vue`` file, one unit per script ``lang``.
+    """
+    key = _extraction_key(source, lang)
+    cached = _EXTRACTIONS.get(key)
+    if cached is None:
+        cached = _extract(source, lang)
+        _remember(key, cached)
+    return cached
+
+
+def _extraction_key(source: str, lang: str) -> tuple[bytes, str]:
+    return hashlib.blake2b(source.encode("utf-8", "surrogatepass"), digest_size=16).digest(), lang
+
+
+def _remember(key: tuple[bytes, str], extraction: _Extraction) -> None:
+    if len(_EXTRACTIONS) >= _EXTRACTIONS_LIMIT:
+        _EXTRACTIONS.clear()
+    _EXTRACTIONS[key] = extraction
+
+
+def _extract(source: str, lang: str) -> _Extraction:
+    """Extract ranges, imports and exports from one parse of each script unit."""
+    scripts = (
+        [(script.source, script.lang) for script in extract_scripts(source)]
+        if lang == _VUE
+        else [(source, lang)]
+    )
+    ranges: list[FunctionRange] = []
+    imports: list[ImportReference] = []
+    exports: dict[str, str] = {}
+    for text, script_lang in scripts:
+        tree, data = _parse(text, _GRAMMARS[script_lang])
+        typescript = script_lang in _TYPED_LANGS
+        nodes = _nodes_of_types(tree, _SEARCHED_TYPES)
+        ranges.extend(_ranges(nodes, data))
+        imports.extend(_imports(nodes, data, typescript=typescript))
+        exports.update(_export_map(nodes, data, typescript=typescript))
+    if lang == _VUE:
+        exports["default"] = "*"
+    return _Extraction(tuple(ranges), tuple(imports), tuple(exports.items()))
 
 
 class JavaScriptLanguageAdapter(LanguageAdapter):
@@ -563,34 +655,28 @@ class JavaScriptLanguageAdapter(LanguageAdapter):
         """Return the script language of a non-Vue file suffix."""
         return "js"
 
-    def _trees(self, source: str, suffix: str) -> list[tuple[Tree, bytes, bool]]:
-        """Parse source text into ``(tree, data, typescript)`` units.
-
-        A Vue component yields one unit per script ``lang``, laid out at the rows of the
-        ``.vue`` file; any other file yields a single unit.
-        """
-        scripts = (
-            [(script.source, script.lang) for script in extract_scripts(source)]
-            if is_vue(suffix)
-            else [(source, self._lang(suffix))]
-        )
-        return [(*_parse(text, _GRAMMARS[lang]), lang in _TYPED_LANGS) for text, lang in scripts]
+    def _script_lang(self, suffix: str) -> str:
+        """Return ``"vue"`` for a component, else the script language of the suffix."""
+        return _VUE if is_vue(suffix) else self._lang(suffix)
 
     def extract_function_ranges(self, source: str, suffix: str) -> list[FunctionRange]:
         """Extract executable function ranges from source text."""
-        return [
-            function
-            for tree, data, _ in self._trees(source, suffix)
-            for function in _ranges(tree, data)
-        ]
+        return list(_extraction(source, self._script_lang(suffix)).ranges)
+
+    def analysis_snapshot(self, source: str, suffix: str) -> object | None:
+        """Share the single-parse extraction of ``source`` with the main process."""
+        key = _extraction_key(source, self._script_lang(suffix))
+        extraction = _EXTRACTIONS.get(key)
+        return None if extraction is None else (key, extraction)
+
+    def restore_analysis(self, snapshot: object) -> None:
+        """Store an extraction computed by a worker process."""
+        key, extraction = cast(tuple[tuple[bytes, str], _Extraction], snapshot)
+        _remember(key, extraction)
 
     def extract_imports(self, source: str, suffix: str) -> list[ImportReference]:
         """Extract runtime imports from source text."""
-        return [
-            reference
-            for tree, data, typescript in self._trees(source, suffix)
-            for reference in _imports(tree, data, typescript=typescript)
-        ]
+        return list(_extraction(source, self._script_lang(suffix)).imports)
 
     def extract_exports(self, source: str, suffix: str) -> dict[str, str]:
         """Map exported names to local symbol names.
@@ -598,12 +684,7 @@ class JavaScriptLanguageAdapter(LanguageAdapter):
         The default export of a Vue component is the component itself: it maps to
         ``"*"``, so a default import counts for the whole file (decision H-5).
         """
-        exports: dict[str, str] = {}
-        for tree, data, typescript in self._trees(source, suffix):
-            exports.update(_export_map(tree, data, typescript=typescript))
-        if is_vue(suffix):
-            exports["default"] = "*"
-        return exports
+        return dict(_extraction(source, self._script_lang(suffix)).exports)
 
     def resolve_import(
         self,
