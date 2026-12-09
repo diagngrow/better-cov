@@ -57,6 +57,11 @@ generate() {
          chown -R $USER_ID coverage || { failed=\$?; [ \$status -ne 0 ] || status=\$failed; }; \
          exit \$status"
       ;;
+    *)
+      # Unreachable: the name was checked above, before creating any directory.
+      echo "Unknown project: $project" >&2
+      exit 2
+      ;;
   esac
   echo "✓ $project → $(ls "$PROJECTS/$project/coverage")"
 }
