@@ -16,8 +16,8 @@ from pathlib import Path
 from better_cov.languages.base import FunctionRange, ReportFileLocator
 from better_cov.languages.python import PythonLanguageAdapter
 from better_cov.languages.registry import detect_language_adapter
-from better_cov.models import FunctionCoverage
-from better_cov.parsers.jacoco import parse_jacoco_root
+from better_cov.models import CoverageReport, FunctionCoverage
+from better_cov.parsers.jacoco import parse_jacoco_report
 
 _MODULE = "<module>"
 
@@ -340,6 +340,18 @@ def parse_coverage_xml(
 ) -> list[FunctionCoverage]:
     """Parses a Cobertura or JaCoCo XML report and returns per-function coverage.
 
+    See ``parse_coverage_report`` for the same report with each file's line counters.
+    """
+    return parse_coverage_report(xml_path, source_roots, language).functions
+
+
+def parse_coverage_report(
+    xml_path: str | Path,
+    source_roots: list[str | Path] | None = None,
+    language: str = "python",
+) -> CoverageReport:
+    """Parses a Cobertura or JaCoCo XML report: per-function coverage and file lines.
+
     Args:
         xml_path: Path to the ``coverage.xml`` file.
         source_roots: Source root directories used to locate source files.
@@ -354,7 +366,7 @@ def parse_coverage_xml(
     tree = ET.parse(path)
     root = tree.getroot()
     if root.tag == "report":
-        return parse_jacoco_root(root)
+        return parse_jacoco_report(root)
     scanned_roots = [Path(item).resolve() for item in source_roots] if source_roots else [xml_dir]
     report_sources = [
         source.text.strip()
@@ -365,11 +377,20 @@ def parse_coverage_xml(
     locator = ReportFileLocator(report_sources, scanned_roots)
 
     results: list[FunctionCoverage] = []
+    hits_by_file: dict[str, dict[int, int]] = {}
     for package in root.iter("package"):
         for cls in package.iter("class"):
             filename = _report_filename(cls.get("filename", "<unknown>"), language, locator)
             results.extend(_class_coverage(cls, filename, xml_dir, roots, language))
-    return results
+            file_hits = hits_by_file.setdefault(filename, {})
+            for number, hits in _line_hits_from_element(cls).items():
+                file_hits[number] = max(hits, file_hits.get(number, 0))
+    file_lines = {
+        filename: (sum(1 for hits in line_hits.values() if hits > 0), len(line_hits))
+        for filename, line_hits in hits_by_file.items()
+        if line_hits
+    }
+    return CoverageReport(results, file_lines)
 
 
 def _report_source_root(source: str, xml_dir: Path) -> Path:

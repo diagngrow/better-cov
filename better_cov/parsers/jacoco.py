@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 
-from better_cov.models import FunctionCoverage
+from better_cov.models import CoverageReport, FunctionCoverage
 
 
 def _line_counts(method: ET.Element) -> tuple[int, int]:
@@ -41,6 +41,24 @@ def _source_file(package_name: str, cls: ET.Element) -> str:
 
 def parse_jacoco_root(root: ET.Element) -> list[FunctionCoverage]:
     """Return per-method coverage from the root ``<report>`` element of a JaCoCo report."""
+    return parse_jacoco_report(root).functions
+
+
+def parse_jacoco_report(root: ET.Element) -> CoverageReport:
+    """Per-method coverage and each source file's ``LINE`` counter of a JaCoCo report."""
+    file_lines: dict[str, tuple[int, int]] = {}
+    for package in root.iter("package"):
+        package_name = package.get("name", "").strip("/")
+        for source in package.findall("sourcefile"):
+            name = source.get("name")
+            if name:
+                path = f"{package_name}/{name}" if package_name else name
+                file_lines[path] = _line_counts(source)
+    return CoverageReport(_methods(root), file_lines)
+
+
+def _methods(root: ET.Element) -> list[FunctionCoverage]:
+    """One function per ``<method>``, with its ``LINE`` counter."""
     results: list[FunctionCoverage] = []
     for package in root.iter("package"):
         package_name = package.get("name", "").strip("/")

@@ -26,7 +26,7 @@ from pathlib import Path
 
 from better_cov.indicators.import_count import ImportCountIndicator
 from better_cov.languages.registry import LANGUAGE_NAMES
-from better_cov.parsers.cobertura import parse_coverage_xml
+from better_cov.parsers.cobertura import parse_coverage_report
 from better_cov.reporter import export_json, export_markdown, print_report
 from better_cov.scorer import (
     DEFAULT_UNTESTED_CORE_COVERAGE,
@@ -214,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
         indicator.compute(args.source_dirs)
 
     try:
-        functions = parse_coverage_xml(
+        report = parse_coverage_report(
             args.coverage_xml,
             source_roots=args.source_dirs,
             language=args.language,
@@ -223,6 +223,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
+    functions = report.functions
     if not functions:
         print(
             "Warning: no functions found in coverage.xml.",
@@ -240,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         min_importance=args.min_importance,
         untested_core_percentile=args.untested_core_percentile,
         untested_core_coverage=args.untested_core_coverage,
+        file_lines=report.file_lines,
     )
 
     print_report(result, top_n=args.top_n)

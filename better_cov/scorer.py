@@ -102,6 +102,7 @@ def compute_weighted_coverage(
     min_importance: float = 0.1,
     untested_core_percentile: float = DEFAULT_UNTESTED_CORE_PERCENTILE,
     untested_core_coverage: float = DEFAULT_UNTESTED_CORE_COVERAGE,
+    file_lines: dict[str, tuple[int, int]] | None = None,
 ) -> WeightedCoverageResult:
     """Computes the weighted coverage score.
 
@@ -196,6 +197,7 @@ def compute_weighted_coverage(
         raw_importances,
         percentile_threshold=untested_core_percentile,
         coverage_threshold=untested_core_coverage,
+        file_lines=file_lines,
     )
 
     function_scores.sort(key=lambda fs: fs.importance, reverse=True)
@@ -218,6 +220,7 @@ def _aggregate_files(
     *,
     percentile_threshold: float,
     coverage_threshold: float,
+    file_lines: dict[str, tuple[int, int]] | None = None,
 ) -> list[FileScore]:
     """Aggregate functions per report file and flag the untested core.
 
@@ -242,8 +245,12 @@ def _aggregate_files(
             if denominator > 0
             else 0.0
         )
-        lines_covered = sum(score.lines_covered for score, _ in entries)
-        lines_total = sum(score.lines_total for score, _ in entries)
+        # The report's own counters for the file, when it has them: they include the
+        # lines outside any method, which a sum over methods would miss.
+        lines_covered, lines_total = (file_lines or {}).get(path) or (
+            sum(score.lines_covered for score, _ in entries),
+            sum(score.lines_total for score, _ in entries),
+        )
         line_rate = lines_covered / lines_total if lines_total > 0 else 0.0
         uncovered = sorted(
             (entry for entry in entries if entry[0].line_rate == 0),

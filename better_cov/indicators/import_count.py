@@ -25,6 +25,8 @@ from better_cov.languages.registry import detect_language_adapter, get_language_
 _ResolutionKey = tuple[str, str, Path, str]
 _IGNORED_DIRS = frozenset({".git", ".venv", "node_modules"})
 _Signature = tuple[tuple[str, int, int], ...]
+# Besides ``*.csproj``: files read by the adapters to resolve imports.
+_PROJECT_FILE_NAMES = frozenset({"tsconfig.json", "jsconfig.json", "composer.json"})
 
 
 def _signature(source_files: list[Path]) -> _Signature:
@@ -124,13 +126,15 @@ class ImportCountIndicator(ImportanceIndicator):
     def compute(self, source_dirs: list[str]) -> dict[str, float]:
         """Scan source directories and return normalized scores per symbol.
 
-        The result is kept per directory list while the scanned files are unchanged
-        (same paths, sizes and modification times): the CLI computes it before parsing
-        the coverage report, so that the report reuses the files analysed in parallel.
+        The result is kept per directory list while the scanned files and the project
+        files that steer resolution (``tsconfig.json``, ``composer.json``, ``.csproj``…)
+        are unchanged (same paths, sizes and modification times): the CLI computes it
+        before parsing the coverage report, which then reuses the files analysed in
+        parallel.
         """
         roots = [Path(source_dir).resolve() for source_dir in source_dirs]
         source_files = self._collect_source_files(roots, get_language_adapters(self.language))
-        signature = _signature(source_files)
+        signature = _signature(source_files) + _signature(self._project_files(roots))
         key = tuple(source_dirs)
         cached = self._results.get(key)
         if cached is None or cached[0] != signature:
@@ -286,6 +290,21 @@ class ImportCountIndicator(ImportanceIndicator):
             elif base.is_dir():
                 files.extend(self._walk(base, extensions))
         return files
+
+    def _project_files(self, roots: list[Path]) -> list[Path]:
+        """Project files below the roots whose content changes how imports resolve."""
+        found: list[Path] = []
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for current, directories, names in os.walk(root):
+                directories[:] = [name for name in directories if name not in _IGNORED_DIRS]
+                found.extend(
+                    Path(current, name)
+                    for name in names
+                    if name in _PROJECT_FILE_NAMES or Path(name).suffix.lower() == ".csproj"
+                )
+        return sorted(found)
 
     def _walk(self, base: Path, extensions: set[str]) -> list[Path]:
         """List matching files below ``base`` in a stable order, without descending into
