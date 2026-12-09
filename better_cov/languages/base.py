@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import lru_cache
@@ -71,41 +72,62 @@ def _path_parts(path: str) -> tuple[str, ...]:
     return tuple(part for part in path.replace("\\", "/").split("/") if part)
 
 
+class ReportFileLocator:
+    """Find the scanned files that coverage-report entries describe.
+
+    Reports produced inside a container name files relative to container paths
+    (``<source>/work/src</source>`` + ``Billing/Pricing.php``). An entry is matched with
+    the file under the source roots that shares the longest path suffix with
+    ``<source>/<filename>`` (or ``filename`` alone); ``None`` when no file has that
+    name or when two files match equally well. The roots are indexed by file name
+    once, on first use, without descending into ignored directories.
+    """
+
+    def __init__(self, report_sources: list[str], source_roots: list[Path]) -> None:
+        self._report_sources = list(report_sources)
+        self._source_roots = list(source_roots)
+        self._index: dict[str, tuple[Path, ...]] | None = None
+
+    def locate(self, filename: str) -> Path | None:
+        """Return the scanned file matching a report entry, if exactly one does."""
+        wanted = [_path_parts(f"{source}/{filename}") for source in self._report_sources]
+        wanted.append(_path_parts(filename))
+        name = wanted[-1][-1] if wanted[-1] else ""
+        if not name:
+            return None
+        best: list[Path] = []
+        best_length = 0
+        for candidate in sorted(set(self._files_by_name().get(name, ()))):
+            length = max(_common_suffix_length(candidate.parts, target) for target in wanted)
+            if length > best_length:
+                best, best_length = [candidate], length
+            elif length == best_length:
+                best.append(candidate)
+        return best[0] if len(best) == 1 else None
+
+    def _files_by_name(self) -> dict[str, tuple[Path, ...]]:
+        if self._index is None:
+            index: dict[str, list[Path]] = {}
+            for root in self._source_roots:
+                if not root.is_dir():
+                    continue
+                for current, directories, names in os.walk(root):
+                    directories[:] = [
+                        name for name in directories if name not in _REPORT_SEARCH_IGNORED
+                    ]
+                    for name in names:
+                        index.setdefault(name, []).append(Path(current, name).resolve())
+            self._index = {name: tuple(paths) for name, paths in index.items()}
+        return self._index
+
+
 def locate_report_file(
     filename: str,
     report_sources: list[str],
     source_roots: list[Path],
 ) -> Path | None:
-    """Find the scanned file that a coverage-report entry describes.
-
-    Reports produced inside a container name files relative to container paths
-    (``<source>/work/src</source>`` + ``Billing/Pricing.php``). The entry is matched with
-    the file under ``source_roots`` that shares the longest path suffix with
-    ``<source>/<filename>`` (or ``filename`` alone). Returns ``None`` when no file has
-    that name or when two files match equally well.
-    """
-    wanted = [_path_parts(f"{source}/{filename}") for source in report_sources]
-    wanted.append(_path_parts(filename))
-    name = wanted[-1][-1] if wanted[-1] else ""
-    if not name:
-        return None
-    candidates = {
-        path.resolve()
-        for root in source_roots
-        if root.is_dir()
-        for path in root.rglob(name)
-        if path.is_file() and not _REPORT_SEARCH_IGNORED.intersection(path.parts)
-    }
-    best: list[Path] = []
-    best_length = 0
-    for candidate in sorted(candidates):
-        parts = candidate.parts
-        length = max(_common_suffix_length(parts, target) for target in wanted)
-        if length > best_length:
-            best, best_length = [candidate], length
-        elif length == best_length:
-            best.append(candidate)
-    return best[0] if len(best) == 1 else None
+    """Locate one report entry (see ``ReportFileLocator``, which indexes once for many)."""
+    return ReportFileLocator(report_sources, source_roots).locate(filename)
 
 
 def _common_suffix_length(left: tuple[str, ...], right: tuple[str, ...]) -> int:

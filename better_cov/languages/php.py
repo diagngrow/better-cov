@@ -99,6 +99,8 @@ def _imported_classes(declaration: Node, data: bytes) -> list[str]:
         )
     names: list[str] = []
     for clause in clauses:
+        if clause.child_by_field_name("type") is not None:
+            continue  # ``function`` / ``const`` item inside a grouped class ``use``.
         target = next(
             (child for child in clause.named_children if child.type in {"qualified_name", "name"}),
             None,

@@ -18,6 +18,13 @@ run() {
 
 generate() {
   local project="$1"
+  case "$project" in
+    real_vue | real_java | real_php | real_csharp) ;;
+    *)
+      echo "Unknown project: $project" >&2
+      exit 2
+      ;;
+  esac
   mkdir -p "$PROJECTS/$project/coverage"
   case "$project" in
     real_vue)
@@ -45,12 +52,10 @@ generate() {
         -v "$PROJECTS/$project:/work" -w /work mcr.microsoft.com/dotnet/sdk:8.0 sh -c \
         "dotnet test tests/Acme.Billing.Tests --collect:'XPlat Code Coverage' --results-directory /tmp/results -v q \
          && cp /tmp/results/*/coverage.cobertura.xml coverage/coverage.cobertura.xml; \
-         status=\$?; find /work -type d \\( -name bin -o -name obj \\) -prune -exec rm -rf {} +; \
-         chown -R $USER_ID coverage; exit \$status"
-      ;;
-    *)
-      echo "Unknown project: $project" >&2
-      exit 2
+         status=\$?; find /work -type d \\( -name bin -o -name obj \\) -prune -exec rm -rf {} + \
+         || { failed=\$?; [ \$status -ne 0 ] || status=\$failed; }; \
+         chown -R $USER_ID coverage || { failed=\$?; [ \$status -ne 0 ] || status=\$failed; }; \
+         exit \$status"
       ;;
   esac
   echo "✓ $project → $(ls "$PROJECTS/$project/coverage")"

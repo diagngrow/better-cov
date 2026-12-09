@@ -17,8 +17,11 @@ VUE_EXTENSION = ".vue"
 _LANGS = frozenset({"js", "jsx", "ts", "tsx"})
 _DEFAULT_LANG = "js"
 
+#: An HTML comment (skipped: a commented-out block is not code) or a ``<script>`` block.
+#: A ``>`` ends the tag's attributes only outside a quoted value (``generic="T extends X<Y>"``).
 _SCRIPT = re.compile(
-    r"<script\b(?P<attrs>[^>]*?)(?:/>|>(?P<body>.*?)</script\s*>)",
+    r"<!--.*?(?:-->|\Z)"
+    r"|<script\b(?P<attrs>(?:[^>\"']|\"[^\"]*\"|'[^']*')*?)(?:/>|>(?P<body>.*?)</script\s*>)",
     re.DOTALL | re.IGNORECASE,
 )
 _LANG = re.compile(r"""\blang\s*=\s*["']?(?P<lang>[a-z]+)""", re.IGNORECASE)
@@ -60,7 +63,8 @@ def _keep_spans(source: str, spans: list[tuple[int, int]]) -> str:
 def extract_scripts(source: str) -> list[VueScript]:
     """Return the component's inline script blocks, one entry per ``lang``.
 
-    Blocks without content (``<script src="..." />``) are ignored.
+    Blocks without content (``<script src="..." />``) and blocks inside HTML comments
+    are ignored.
     """
     spans_by_lang: dict[str, list[tuple[int, int]]] = {}
     for match in _SCRIPT.finditer(source):

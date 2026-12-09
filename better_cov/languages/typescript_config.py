@@ -47,9 +47,6 @@ class TypeScriptConfigResolver:
         ] = {}
         self._configs_below_cache: dict[Path, tuple[Path, ...]] = {}
         self._source_dir_configs_cache: dict[tuple[Path, ...], tuple[Path, ...]] = {}
-        self._merged_cache: dict[
-            tuple[Path, frozenset[Path]], tuple[dict[str, object], _Config]
-        ] = {}
 
     def resolve(
         self,
@@ -303,8 +300,8 @@ class TypeScriptConfigResolver:
     def _config(self, path: Path, seen: frozenset[Path]) -> _Config:
         """Load JSON5 config options, local extends, and project references.
 
-        A merged config is reused while the file is unchanged (``_read`` checks its
-        stat signature and returns the same object until then).
+        Files are re-read when their stat signature changes (``_read``), extended
+        configs included.
         """
         path = self._normalize(path)
         if path in seen or self._has_node_modules(path):
@@ -312,13 +309,7 @@ class TypeScriptConfigResolver:
         raw = self._read(path)
         if raw is None:
             return _Config()
-        key = (path, seen)
-        cached = self._merged_cache.get(key)
-        if cached is not None and cached[0] is raw:
-            return cached[1]
-        config = self._merge_config(raw, path, seen)
-        self._merged_cache[key] = (raw, config)
-        return config
+        return self._merge_config(raw, path, seen)
 
     def _merge_config(self, raw: dict[str, object], path: Path, seen: frozenset[Path]) -> _Config:
         """Merge a config with its local extends and compiler options."""
@@ -450,7 +441,14 @@ class TypeScriptConfigResolver:
         return any(part.lower() == "node_modules" for part in path.parts)
 
 
-@lru_cache(maxsize=65536)
 def _normalized(path: Path) -> Path:
-    """Resolve a path once per run: ``Path.resolve`` costs a system call per segment."""
+    """Resolve a path once: ``Path.resolve`` costs a system call per segment.
+
+    A relative path depends on the current directory, which is part of its cache key.
+    """
+    return _resolved(path, "" if path.is_absolute() else os.getcwd())
+
+
+@lru_cache(maxsize=65536)
+def _resolved(path: Path, cwd: str) -> Path:
     return path.expanduser().resolve(strict=False)

@@ -84,6 +84,15 @@ def _type_functions(declaration: Node, owner: str, data: bytes) -> Iterator[Func
             )
 
 
+def _identifiers(node: Node, data: bytes) -> Iterator[str]:
+    """Yield the identifiers of a (scoped) name in source order, comments excluded."""
+    if node.type == "identifier":
+        yield _text(node, data)
+        return
+    for child in node.named_children:
+        yield from _identifiers(child, data)
+
+
 def _imported_class(declaration: Node, data: bytes) -> str | None:
     """Return the class targeted by an import, or ``None`` for a package wildcard."""
     path = next(
@@ -94,7 +103,8 @@ def _imported_class(declaration: Node, data: bytes) -> str | None:
         return None
     is_static = any(child.type == "static" for child in declaration.children)
     is_wildcard = any(child.type == "asterisk" for child in declaration.named_children)
-    qualified = _text(path, data)
+    # Rebuilt from its identifiers: ``import p . Pricing;`` names ``p.Pricing``.
+    qualified = ".".join(_identifiers(path, data))
     if is_static and not is_wildcard:
         # ``import static a.b.C.member;`` targets class ``a.b.C``.
         qualified = qualified.rpartition(".")[0]
@@ -104,21 +114,51 @@ def _imported_class(declaration: Node, data: bytes) -> str | None:
     return qualified or None
 
 
-@lru_cache(maxsize=32)
-def _path_suffix_index(source_files: tuple[Path, ...]) -> dict[str, Path]:
-    """Map every path suffix of the scanned ``.java`` files to the first file ending with it."""
-    index: dict[str, Path] = {}
+def _path_suffix_index(source_files: list[Path]) -> dict[str, tuple[Path, ...]]:
+    """Map every path suffix of the scanned ``.java`` files to all the files ending with it."""
+    index: dict[str, list[Path]] = {}
     for source_file in source_files:
         if source_file.suffix != _JAVA_SUFFIX:
             continue
         parts = str(source_file).replace("\\", "/").split("/")
         for position in range(len(parts)):
-            index.setdefault("/".join(parts[position:]), source_file)
-    return index
+            index.setdefault("/".join(parts[position:]), []).append(source_file)
+    return {suffix: tuple(sorted(files)) for suffix, files in index.items()}
+
+
+def _shared_prefix_length(left: tuple[str, ...], right: tuple[str, ...]) -> int:
+    length = 0
+    while length < min(len(left), len(right)) and left[length] == right[length]:
+        length += 1
+    return length
+
+
+def _nearest(candidates: tuple[Path, ...], importer: Path) -> Path:
+    """Pick the candidate closest to the importer: its own module before the others.
+
+    Candidates are sorted, so equally close files resolve to the same one on every run.
+    """
+    if len(candidates) == 1:
+        return candidates[0]
+    parts = importer.parts
+    return max(candidates, key=lambda candidate: _shared_prefix_length(parts, candidate.parts))
 
 
 class JavaLanguageAdapter(LanguageAdapter):
     """Java adapter: class-qualified methods, class imports, source-root-agnostic resolution."""
+
+    def __init__(self) -> None:
+        # Suffix index of the last scanned file list, built once per scan and reused by
+        # every resolution of that scan: ``(files, file count, index)``.
+        self._index_cache: tuple[list[Path], int, dict[str, tuple[Path, ...]]] | None = None
+
+    def _index(self, source_files: list[Path]) -> dict[str, tuple[Path, ...]]:
+        cached = self._index_cache
+        if cached is not None and cached[0] is source_files and cached[1] == len(source_files):
+            return cached[2]
+        index = _path_suffix_index(source_files)
+        self._index_cache = (source_files, len(source_files), index)
+        return index
 
     @property
     def name(self) -> str:
@@ -154,18 +194,16 @@ class JavaLanguageAdapter(LanguageAdapter):
     ) -> Path | None:
         """Find ``<package path>/<Class>.java`` under any source root of any module.
 
-        A nested class (``a.b.Outer.Inner``) resolves to the file of its outermost
-        class (``a/b/Outer.java``); classes outside the scanned files do not resolve.
+        A nested class (``a.b.Outer.Inner``) resolves to the file of its outermost class
+        (``a/b/Outer.java``): the longest existing prefix file. When several modules hold
+        the same class file, the one closest to the importer wins. Classes outside the
+        scanned files do not resolve.
         """
         parts = module.split(".")
-        if len(parts) < 2:
-            return None
-        index = _path_suffix_index(tuple(source_files))
+        index = self._index(source_files)
         while len(parts) >= 2:
-            found = index.get("/".join(parts) + _JAVA_SUFFIX)
-            if found is not None:
-                return found
-            if not parts[-2][:1].isupper():
-                return None
+            candidates = index.get("/".join(parts) + _JAVA_SUFFIX)
+            if candidates:
+                return _nearest(candidates, importer)
             parts = parts[:-1]
         return None

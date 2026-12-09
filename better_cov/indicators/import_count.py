@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 from collections import defaultdict
 from collections.abc import Iterator
+from functools import lru_cache
 from itertools import repeat
 from pathlib import Path
 
@@ -23,6 +24,25 @@ from better_cov.languages.registry import detect_language_adapter, get_language_
 
 _ResolutionKey = tuple[str, str, Path, str]
 _IGNORED_DIRS = frozenset({".git", ".venv", "node_modules"})
+_Signature = tuple[tuple[str, int, int], ...]
+
+
+def _signature(source_files: list[Path]) -> _Signature:
+    """Paths, sizes and modification times of the scanned files."""
+    entries: list[tuple[str, int, int]] = []
+    for path in source_files:
+        try:
+            stat = path.stat()
+        except OSError:
+            entries.append((str(path), -1, -1))
+        else:
+            entries.append((str(path), stat.st_size, stat.st_mtime_ns))
+    return tuple(entries)
+
+
+@lru_cache(maxsize=65536)
+def _real_parent(importer: Path) -> Path:
+    return Path(os.path.realpath(importer)).parent
 
 
 def read_source(source_file: Path) -> str | None:
@@ -95,7 +115,7 @@ class ImportCountIndicator(ImportanceIndicator):
         self.language = language
         self.jobs = jobs
         self.cache = AnalysisCache(Path(cache_dir)) if cache_dir is not None else None
-        self._results: dict[tuple[str, ...], dict[str, float]] = {}
+        self._results: dict[tuple[str, ...], tuple[_Signature, dict[str, float]]] = {}
 
     @property
     def name(self) -> str:
@@ -104,18 +124,20 @@ class ImportCountIndicator(ImportanceIndicator):
     def compute(self, source_dirs: list[str]) -> dict[str, float]:
         """Scan source directories and return normalized scores per symbol.
 
-        The result is kept per directory list: the CLI computes it before parsing the
-        coverage report, so that the report reuses the files analysed in parallel.
+        The result is kept per directory list while the scanned files are unchanged
+        (same paths, sizes and modification times): the CLI computes it before parsing
+        the coverage report, so that the report reuses the files analysed in parallel.
         """
-        key = tuple(source_dirs)
-        if key not in self._results:
-            self._results[key] = self._compute(source_dirs)
-        return dict(self._results[key])
-
-    def _compute(self, source_dirs: list[str]) -> dict[str, float]:
         roots = [Path(source_dir).resolve() for source_dir in source_dirs]
-        adapters = get_language_adapters(self.language)
-        source_files = self._collect_source_files(roots, adapters)
+        source_files = self._collect_source_files(roots, get_language_adapters(self.language))
+        signature = _signature(source_files)
+        key = tuple(source_dirs)
+        cached = self._results.get(key)
+        if cached is None or cached[0] != signature:
+            cached = self._results[key] = (signature, self._compute(source_files, roots))
+        return dict(cached[1])
+
+    def _compute(self, source_files: list[Path], roots: list[Path]) -> dict[str, float]:
         analyses = self._analyse(source_files)
         resolutions = self._resolve(source_files, analyses, roots)
         return self._normalize(self._count(source_files, analyses, resolutions))
@@ -177,7 +199,13 @@ class ImportCountIndicator(ImportanceIndicator):
     ) -> _ResolutionKey:
         # The suffix matters: in one directory, a ``.vue`` file and a ``.js`` file read by
         # the same adapter may resolve the same alias differently.
-        return adapter.name, reference.qualified_module, importer.parent, importer.suffix.lower()
+        # The real path: a linked file resolves its imports from the directory it links to.
+        return (
+            adapter.name,
+            reference.qualified_module,
+            _real_parent(importer),
+            importer.suffix.lower(),
+        )
 
     def _resolve(
         self,

@@ -14,6 +14,12 @@ the ordered target files of the text with that digest and returns the ``k``-th o
 ``None``. A module string thus depends on the file text only, and the resolution on the
 importer's directory only (where a type is declared by several projects, the nearest
 definition wins), which keeps the resolution cache of the indicator correct.
+
+A text cannot tell how many files declare the parts of a partial type, so ``K`` is the
+number of its type usages plus ``_EXTRA_PARTS``: each resolved usage has at least one
+target file, and the extra placeholders take the other parts of the partial types it
+uses. ``global using`` directives apply to the project (the nearest ``.csproj``
+directory) that declares them, never to the other projects of the scan.
 """
 
 from __future__ import annotations
@@ -59,6 +65,12 @@ _MEMBER_CONTAINERS = frozenset(
     }
 )
 _MAX_CACHED_MODELS = 65536
+_PROJECT_FILE = ".csproj"
+# Placeholders beyond the type usages of a file, for the extra parts of partial types.
+_EXTRA_PARTS = 16
+# Parents whose ``type`` (or ``returns``, ``right``) child, or every child, names a type.
+_TYPE_FIELDS = ("type", "returns")
+_TYPE_LISTS = frozenset({"attribute", "base_list", "type_argument_list"})
 
 
 @dataclass(frozen=True)
@@ -152,6 +164,18 @@ def _is_chain_member(node: Node) -> bool:
     return parent.type == "generic_name" and node.type == "identifier"
 
 
+def _is_type_position(node: Node, parent: Node | None) -> bool:
+    """Tell whether a name stands where only a type can (``new X()``, ``X x``,
+    ``(X)o``, ``o as X``, ``List<X>``, base lists, attributes...)."""
+    if parent is None:
+        return False
+    if parent.type in _TYPE_LISTS:
+        return True
+    if parent.type == "as_expression":
+        return parent.child_by_field_name("right") == node
+    return any(parent.child_by_field_name(name) == node for name in _TYPE_FIELDS)
+
+
 def _is_declared_name(node: Node, parent: Node | None) -> bool:
     """Tell whether a node names a declaration (type, member, parameter, variable)."""
     if parent is None or parent.type == "attribute":
@@ -195,15 +219,18 @@ class _ModelBuilder:
             target = _dotted(node.named_children[-1], self.data)
             tokens = {child.type for child in node.children if not child.is_named}
             if node.child_by_field_name("name") is not None or "static" in tokens:
-                self._use(_ABSOLUTE, tuple(target.split(".")))
+                self._use(_ABSOLUTE, tuple(target.split(".")), typed=True)
             elif "global" in tokens:
                 self.global_usings.append(target)
             else:
                 namespaces.append(target)
         return tuple(namespaces)
 
-    def _use(self, scope: _Scope, chain: tuple[str, ...]) -> None:
-        if chain and chain[0][:1].isupper():
+    def _use(self, scope: _Scope, chain: tuple[str, ...], typed: bool = False) -> None:
+        """Record a possible type usage. Names in a type position count whatever their
+        case; elsewhere (``X.Member``, ``X`` alone) a lowercase name is a variable or a
+        member far more often than a type, and is left out."""
+        if chain and (typed or chain[0][:1].isupper()):
             self.uses.setdefault((scope, chain))
 
     def _walk(self, stack: list[tuple[Node, _Scope]]) -> None:
@@ -248,9 +275,10 @@ class _ModelBuilder:
         segments = _segments(node, self.data)
         if not segments or not all(segments):
             return
-        self._use(scope, tuple(segments))
+        typed = _is_type_position(node, parent)
+        self._use(scope, tuple(segments), typed)
         if parent is not None and parent.type == "attribute":
-            self._use(scope, (*segments[:-1], f"{segments[-1]}Attribute"))
+            self._use(scope, (*segments[:-1], f"{segments[-1]}Attribute"), typed)
 
 
 @lru_cache(maxsize=1)
@@ -291,14 +319,15 @@ class _Project:
     types: dict[str, list[Path]] = field(default_factory=dict)
     files_by_digest: dict[str, list[Path]] = field(default_factory=dict)
     models: dict[str, _FileModel] = field(default_factory=dict)
-    global_usings: tuple[str, ...] = ()
+    # ``global using`` directives per project directory (``None``: outside any project).
+    global_usings: dict[Path | None, dict[str, None]] = field(default_factory=dict)
     _targets: dict[tuple[str, Path], tuple[Path, ...]] = field(default_factory=dict)
     _folders: dict[Path, tuple[str, ...]] = field(default_factory=dict)
+    _project_dirs: dict[Path, Path | None] = field(default_factory=dict)
 
     @classmethod
     def scan(cls, source_files: Iterable[Path]) -> _Project:
         project = cls()
-        global_usings: dict[str, None] = {}
         for path in dict.fromkeys(source_files):
             if path.suffix.lower() != _EXTENSION:
                 continue
@@ -306,17 +335,33 @@ class _Project:
                 source = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            digest = _digest(source)
-            model = _file_model(source, digest)
-            project.files_by_digest.setdefault(digest, []).append(path)
-            project.models[digest] = model
-            global_usings.update(dict.fromkeys(model.global_usings))
-            for name in model.declared:
-                files = project.types.setdefault(name, [])
-                if path not in files:
-                    files.append(path)
-        project.global_usings = tuple(global_usings)
+            project._add(path, source)
         return project
+
+    def _add(self, path: Path, source: str) -> None:
+        digest = _digest(source)
+        model = _file_model(source, digest)
+        self.files_by_digest.setdefault(digest, []).append(path)
+        self.models[digest] = model
+        if model.global_usings:
+            usings = self.global_usings.setdefault(self._project_dir(path.parent), {})
+            usings.update(dict.fromkeys(model.global_usings))
+        for name in model.declared:
+            files = self.types.setdefault(name, [])
+            if path not in files:
+                files.append(path)
+
+    def _project_dir(self, directory: Path) -> Path | None:
+        """Nearest directory, ``directory`` included, holding a ``.csproj`` file."""
+        if directory not in self._project_dirs:
+            parent = directory.parent
+            if _holds_project_file(directory):
+                self._project_dirs[directory] = directory
+            else:
+                self._project_dirs[directory] = (
+                    None if parent == directory else self._project_dir(parent)
+                )
+        return self._project_dirs[directory]
 
     def target(self, digest: str, directory: Path, rank: int) -> Path | None:
         """Return the ``rank``-th distinct file defining a type used by that text, for
@@ -332,9 +377,10 @@ class _Project:
         if model is None:
             return ()
         own = set(self.files_by_digest[digest])
+        global_usings = tuple(self.global_usings.get(self._project_dir(directory), ()))
         found: dict[Path, None] = {}
         for scope, chain in model.uses:
-            name = self._lookup(scope, chain)
+            name = self._lookup(scope, chain, global_usings)
             if name is None or name in model.declared:
                 continue
             candidates = [path for path in self.types[name] if path not in own]
@@ -356,9 +402,12 @@ class _Project:
             self._folders[path] = path.parent.parts
         return self._folders[path]
 
-    def _lookup(self, scope: _Scope, chain: tuple[str, ...]) -> str | None:
-        """Find the longest prefix of a dotted name that is a type visible from a scope."""
-        prefixes = (*scope.types, *scope.namespaces, "", *scope.usings, *self.global_usings)
+    def _lookup(
+        self, scope: _Scope, chain: tuple[str, ...], global_usings: tuple[str, ...]
+    ) -> str | None:
+        """Find the longest prefix of a dotted name that is a type visible from a scope,
+        given the ``global using`` directives of the importer's project."""
+        prefixes = (*scope.types, *scope.namespaces, "", *scope.usings, *global_usings)
         for end in range(len(chain), 0, -1):
             head = ".".join(chain[:end])
             for prefix in prefixes:
@@ -366,6 +415,16 @@ class _Project:
                 if name in self.types:
                     return name
         return None
+
+
+def _holds_project_file(directory: Path) -> bool:
+    try:
+        return any(
+            entry.suffix.lower() == _PROJECT_FILE and entry.is_file()
+            for entry in directory.iterdir()
+        )
+    except OSError:
+        return False
 
 
 def _owner_name(node: Node, data: bytes) -> str:
@@ -394,7 +453,9 @@ def _member_name(node: Node, data: bytes) -> str | None:
     if kind == "accessor_declaration":
         return _accessor_name(node, data) if node.child_by_field_name("body") else None
     if kind in {"property_declaration", "indexer_declaration"}:
-        if node.child_by_field_name("value") is None:
+        # ``value`` is also the initializer of ``{ get; } = 5``, which has no getter body.
+        value = node.child_by_field_name("value")
+        if value is None or value.type != "arrow_expression_clause":
             return None
         member = "Item" if kind == "indexer_declaration" else _text(node.child_by_field_name("name"), data)
         return f"get_{member}"
@@ -464,9 +525,8 @@ class CSharpLanguageAdapter(LanguageAdapter):
         """Emit one placeholder reference per possible target file (see module doc)."""
         digest = _digest(source)
         model = _file_model(source, digest)
-        return [
-            ImportReference(f"{_MODULE_PREFIX}{digest}:{rank}") for rank in range(len(model.uses))
-        ]
+        count = len(model.uses) + _EXTRA_PARTS if model.uses else 0
+        return [ImportReference(f"{_MODULE_PREFIX}{digest}:{rank}") for rank in range(count)]
 
     def resolve_import(
         self,

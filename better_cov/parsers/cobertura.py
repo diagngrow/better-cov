@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 from fractions import Fraction
 from pathlib import Path
 
-from better_cov.languages.base import FunctionRange, locate_report_file
+from better_cov.languages.base import FunctionRange, ReportFileLocator
 from better_cov.languages.python import PythonLanguageAdapter
 from better_cov.languages.registry import detect_language_adapter
 from better_cov.models import FunctionCoverage
@@ -362,13 +362,12 @@ def parse_coverage_xml(
         if source.text and source.text.strip()
     ]
     roots = scanned_roots + [_report_source_root(source, xml_dir) for source in report_sources]
+    locator = ReportFileLocator(report_sources, scanned_roots)
 
     results: list[FunctionCoverage] = []
     for package in root.iter("package"):
         for cls in package.iter("class"):
-            filename = _report_filename(
-                cls.get("filename", "<unknown>"), language, report_sources, scanned_roots
-            )
+            filename = _report_filename(cls.get("filename", "<unknown>"), language, locator)
             results.extend(_class_coverage(cls, filename, xml_dir, roots, language))
     return results
 
@@ -379,13 +378,11 @@ def _report_source_root(source: str, xml_dir: Path) -> Path:
     return candidate if candidate.is_absolute() else (xml_dir / candidate).resolve()
 
 
-def _report_filename(
-    filename: str, language: str, report_sources: list[str], scanned_roots: list[Path]
-) -> str:
+def _report_filename(filename: str, language: str, locator: ReportFileLocator) -> str:
     """The scanned file a report entry describes, for languages whose tools run in
     containers; the report's own path otherwise."""
     adapter = detect_language_adapter(filename, language)
     if adapter is None or not adapter.locates_report_files:
         return filename
-    located = locate_report_file(filename, report_sources, scanned_roots)
+    located = locator.locate(filename)
     return str(located) if located is not None else filename

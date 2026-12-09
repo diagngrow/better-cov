@@ -26,7 +26,7 @@
 - `better_cov/languages/java.py`, `php.py`, `csharp.py`: Tree-sitter adapters; PHP resolves through Composer PSR-4 rules, C# through an index of type declarations.
 - `better_cov/parsers/jacoco.py`: JaCoCo XML parser, dispatched by `parsers/cobertura.py` when the root element is `<report>`.
 - `better_cov/cache.py`: optional on-disk reuse of per-file analyses (`--cache-dir`).
-- `scripts/benchmark.py`: time and peak memory of better-cov on real repositories; `scripts/generate-real-coverage.sh`: regenerates the real reports of `tests/fixtures/projects/real_*` with Docker.
+- `scripts/generate-real-coverage.sh`: regenerates the real reports of `tests/fixtures/projects/real_*` with Docker. Time and memory benchmarks live in the Diag n'Grow workspace (`.devin/scripts/better-cov-benchmark.py`), not in this package.
 - `better_cov/parsers/cobertura.py`: Cobertura parsing and adapter-based function extraction.
 - `better_cov/indicators/`: importance indicator interface and multi-language import counting.
 - `better_cov/models.py`: shared coverage data models.

@@ -97,7 +97,17 @@ Vue components are read with `--language javascript`, `typescript`, or `auto`: t
 
 ### Java with JaCoCo
 
-`better-cov` reads the JaCoCo XML report directly, without conversion:
+`better-cov` reads the JaCoCo XML report directly, without conversion. Gradle only writes the HTML report by default: enable the XML one in `build.gradle` first:
+
+```groovy
+jacocoTestReport {
+    reports {
+        xml.required = true
+    }
+}
+```
+
+Then generate the report and run `better-cov`:
 
 ```bash
 # Maven
@@ -213,7 +223,7 @@ The console report shows weighted and raw coverage plus the most important funct
 
 `better_cov.json` also lists, under `files`, every file of the coverage report with:
 
-- `importance_percentile`: share of the report's files that are strictly less imported (0 to 1; the most imported file is 1);
+- `importance_percentile`: the file's rank by importance, from 0 to 1. A file's importance is the sum of its functions' raw importances (not directly its number of importers); the percentile is the number of report files strictly less important divided by `n - 1`, where `n` is the number of report files (`0` when the report has a single file). Equally important files share the same value, so the top file reaches `1` only when no other file ties with it;
 - `line_rate`, `lines_covered`, `lines_total`: the file's coverage;
 - `untested_core`: `true` when the file is at or above `--untested-core-percentile` and covered below `--untested-core-coverage`;
 - `uncovered_functions`: its functions with no covered line, from the most to the least imported.
