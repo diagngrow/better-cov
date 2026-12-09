@@ -7,9 +7,13 @@ for the whole file that declares it: imports produce file-level references.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import re
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import TypeVar
+from xml.etree import ElementTree
 
 from tree_sitter import Language, Node, Parser
 
@@ -22,6 +26,8 @@ def _java_language() -> Language:
     import tree_sitter_java
 
     return Language(tree_sitter_java.language())
+
+
 _JAVA_SUFFIX = ".java"
 _TYPE_DECLARATIONS = {
     "annotation_type_declaration",
@@ -126,6 +132,42 @@ def _path_suffix_index(source_files: list[Path]) -> dict[str, tuple[Path, ...]]:
     return {suffix: tuple(sorted(files)) for suffix, files in index.items()}
 
 
+def _declared_type_paths(declaration: Node, owner: str, data: bytes) -> Iterator[str]:
+    """Yield the dotted path of a type declaration and of every type nested in it."""
+    name = _text(declaration.child_by_field_name("name"), data)
+    qualified = f"{owner}.{name}" if owner else name
+    yield qualified
+    body = declaration.child_by_field_name("body")
+    if body is None or body.type not in _TYPE_BODIES:
+        return
+    for member in _members(body):
+        if member.type in _TYPE_DECLARATIONS:
+            yield from _declared_type_paths(member, qualified, data)
+
+
+def _file_type_paths(source_file: Path) -> frozenset[str] | None:
+    """Return the type paths declared by a file (``Outer``, ``Outer.Inner``), ``None`` if unreadable."""
+    try:
+        source = source_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    root, data = _parse(source)
+    return frozenset(
+        path
+        for node in root.named_children
+        if node.type in _TYPE_DECLARATIONS
+        for path in _declared_type_paths(node, "", data)
+    )
+
+
+def _file_signature(source_file: Path) -> tuple[int, int] | None:
+    try:
+        status = source_file.stat()
+    except OSError:
+        return None
+    return status.st_mtime_ns, status.st_size
+
+
 def _shared_prefix_length(left: tuple[str, ...], right: tuple[str, ...]) -> int:
     length = 0
     while length < min(len(left), len(right)) and left[length] == right[length]:
@@ -144,6 +186,309 @@ def _nearest(candidates: tuple[Path, ...], importer: Path) -> Path:
     return max(candidates, key=lambda candidate: _shared_prefix_length(parts, candidate.parts))
 
 
+# --- Module visibility from Maven and Gradle build files -------------------------------
+#
+# A module is a directory holding ``pom.xml`` (Maven) or ``build.gradle(.kts)`` (Gradle).
+# Its identity is ``("maven", groupId, artifactId)`` or ``("gradle", settings dir, project
+# path)``; the identities of its dependencies are read from the same build file.
+
+_POM = "pom.xml"
+_GRADLE_BUILDS = ("build.gradle", "build.gradle.kts")
+_GRADLE_SETTINGS = ("settings.gradle", "settings.gradle.kts")
+_GRADLE_COMMENT = re.compile(r"/\*.*?\*/|(?<![:'\"])//[^\n]*", re.DOTALL)
+_GRADLE_STRING = re.compile(r"""['"]([^'"\n]+)['"]""")
+_GRADLE_INCLUDE = re.compile(r"""\binclude\s*\(?((?:\s*['"][^'"\n]+['"]\s*,?)+)""")
+_GRADLE_PROJECT_DIR = re.compile(
+    r"""\bproject\s*\(\s*['"]([^'"\n]+)['"]\s*\)\s*\.\s*projectDir\s*=\s*"""
+    r"""(?:file|new\s+File)\s*\(\s*(?:(?:settingsDir|rootDir)\s*,\s*)?['"]([^'"\n]+)['"]"""
+)
+_GRADLE_PROJECT_DEPENDENCY = re.compile(r"""\bproject\s*\(\s*(?:path\s*[:=]\s*)?['"]([^'"\n]*)['"]""")
+_GRADLE_ACCESSOR = re.compile(r"\bprojects((?:\.[A-Za-z_]\w*)+)")
+
+ModuleKey = tuple[str, ...]
+_Parsed = TypeVar("_Parsed")
+
+
+@dataclass(frozen=True)
+class _MavenPom:
+    """Identity and in-tree dependency candidates of a ``pom.xml``."""
+
+    group_id: str | None
+    artifact_id: str | None
+    dependencies: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class _GradleSettings:
+    """Project paths of a Gradle build, keyed by the directory of each project."""
+
+    project_paths: dict[Path, str]
+
+
+def _local_name(tag: object) -> str:
+    return tag.rpartition("}")[2] if isinstance(tag, str) else ""
+
+
+def _child_text(element: ElementTree.Element, name: str) -> str | None:
+    """Return the stripped text of the first direct child named ``name``, namespace ignored."""
+    for child in element:
+        if _local_name(child.tag) == name:
+            return (child.text or "").strip() or None
+    return None
+
+
+def _child(element: ElementTree.Element, name: str) -> ElementTree.Element | None:
+    return next((child for child in element if _local_name(child.tag) == name), None)
+
+
+def _expand_group(value: str | None, own: str | None, parent: str | None) -> str | None:
+    """Replace the group properties Maven modules commonly use for their siblings."""
+    if value in {"${project.groupId}", "${pom.groupId}", "${groupId}"}:
+        return own
+    if value == "${project.parent.groupId}":
+        return parent
+    return value
+
+
+def _parse_pom(pom: Path) -> _MavenPom | None:
+    """Read a ``pom.xml``; ``None`` when it is unreadable or malformed."""
+    try:
+        root = ElementTree.parse(pom).getroot()
+    except (OSError, ElementTree.ParseError):
+        return None
+    parent = _child(root, "parent")
+    parent_group = None if parent is None else _child_text(parent, "groupId")
+    group = _child_text(root, "groupId") or parent_group
+    dependencies: list[tuple[str, str]] = []
+    block = _child(root, "dependencies")
+    for dependency in () if block is None else block:
+        if _local_name(dependency.tag) != "dependency":
+            continue
+        dependency_group = _expand_group(_child_text(dependency, "groupId"), group, parent_group)
+        artifact = _child_text(dependency, "artifactId")
+        if dependency_group and artifact:
+            dependencies.append((dependency_group, artifact))
+    return _MavenPom(group, _child_text(root, "artifactId"), tuple(dependencies))
+
+
+def _gradle_source(path: Path) -> str | None:
+    try:
+        source = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return _GRADLE_COMMENT.sub("", source)
+
+
+def _absolute_project_path(path: str, current: str = ":") -> str:
+    """Make a Gradle project path absolute (``b`` from ``:app`` is ``:app:b``)."""
+    if path.startswith(":"):
+        return path
+    return f"{current.rstrip(':')}:{path}"
+
+
+def _gradle_key(path: str) -> str:
+    """Normalise a project path so that ``projects.myLib`` matches ``:my-lib``."""
+    return path.replace("-", "").replace("_", "").lower()
+
+
+def _parse_gradle_settings(settings: Path) -> _GradleSettings | None:
+    source = _gradle_source(settings)
+    if source is None:
+        return None
+    base = settings.parent
+    directories: dict[str, Path] = {}
+    for statement in _GRADLE_INCLUDE.finditer(source):
+        for included in _GRADLE_STRING.findall(statement.group(1)):
+            path = _absolute_project_path(included)
+            directories[path] = base.joinpath(*path.strip(":").split(":"))
+    for path, directory in _GRADLE_PROJECT_DIR.findall(source):
+        directories[_absolute_project_path(path)] = (base / directory).resolve()
+    return _GradleSettings({directory: path for path, directory in sorted(directories.items())})
+
+
+def _parse_gradle_dependencies(build: Path) -> tuple[str, ...] | None:
+    """Return the raw ``project(...)`` paths and ``projects.x`` accessors of a build file."""
+    source = _gradle_source(build)
+    if source is None:
+        return None
+    paths = list(_GRADLE_PROJECT_DEPENDENCY.findall(source))
+    paths.extend(":" + accessor.strip(".").replace(".", ":") for accessor in _GRADLE_ACCESSOR.findall(source))
+    return tuple(paths)
+
+
+class _SignatureCache:
+    """Parse results keyed by path, reused while the file keeps its ``(mtime, size)``."""
+
+    def __init__(self) -> None:
+        self._entries: dict[Path, tuple[tuple[int, int] | None, object]] = {}
+
+    def get(self, path: Path, parse: Callable[[Path], _Parsed]) -> _Parsed | None:
+        signature = _file_signature(path)
+        cached = self._entries.get(path)
+        if cached is not None and signature is not None and cached[0] == signature:
+            return cached[1]  # type: ignore[return-value]
+        parsed = parse(path) if signature is not None else None
+        self._entries[path] = (signature, parsed)
+        return parsed
+
+
+class _BuildFiles:
+    """Parsed build files, kept across scans and invalidated when a file changes."""
+
+    def __init__(self) -> None:
+        self._poms = _SignatureCache()
+        self._settings = _SignatureCache()
+        self._gradle_builds = _SignatureCache()
+
+    def pom(self, path: Path) -> _MavenPom | None:
+        return self._poms.get(path, _parse_pom)
+
+    def settings(self, path: Path) -> _GradleSettings | None:
+        return self._settings.get(path, _parse_gradle_settings)
+
+    def gradle_dependencies(self, path: Path) -> tuple[str, ...]:
+        return self._gradle_builds.get(path, _parse_gradle_dependencies) or ()
+
+
+def _build_file(directory: Path) -> Path | None:
+    """Return the module build file of a directory, Maven first."""
+    for name in (_POM, *_GRADLE_BUILDS):
+        candidate = directory / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+class _ModuleGraph:
+    """Modules of one scan and their visibility, from the build files above the sources.
+
+    Directory lookups are cached for the scan only: build files may appear between scans.
+    """
+
+    def __init__(self, source_files: list[Path], build_files: _BuildFiles) -> None:
+        self._source_files = source_files
+        self._build_files = build_files
+        self._modules: dict[Path, Path | None] = {}
+        self._settings_dirs: dict[Path, Path | None] = {}
+        self._by_identity: dict[ModuleKey, tuple[Path, ...]] | None = None
+        self._reachable: dict[Path, frozenset[Path]] = {}
+
+    def module_of(self, directory: Path) -> Path | None:
+        """Return the closest directory, ``directory`` included, holding a build file."""
+        if directory in self._modules:
+            return self._modules[directory]
+        if _build_file(directory) is not None:
+            module = directory
+        elif directory.parent == directory:
+            module = None
+        else:
+            module = self.module_of(directory.parent)
+        self._modules[directory] = module
+        return module
+
+    def _settings_dir(self, directory: Path) -> Path | None:
+        if directory in self._settings_dirs:
+            return self._settings_dirs[directory]
+        if any((directory / name).is_file() for name in _GRADLE_SETTINGS):
+            found: Path | None = directory
+        elif directory.parent == directory:
+            found = None
+        else:
+            found = self._settings_dir(directory.parent)
+        self._settings_dirs[directory] = found
+        return found
+
+    def _gradle_settings(self, base: Path) -> _GradleSettings | None:
+        settings_file = next((base / name for name in _GRADLE_SETTINGS if (base / name).is_file()), None)
+        return None if settings_file is None else self._build_files.settings(settings_file)
+
+    def _gradle_project(self, module: Path) -> tuple[Path, str]:
+        """Return the settings directory and project path of a Gradle module."""
+        base = self._settings_dir(module) or module
+        settings = self._gradle_settings(base)
+        if settings is not None and module in settings.project_paths:
+            return base, settings.project_paths[module]
+        relative = module.relative_to(base).parts
+        return base, ":" + ":".join(relative)
+
+    def _gradle_directory(self, base: Path, path: str) -> Path:
+        """Return the directory of a Gradle project path, declared or conventional."""
+        key = _gradle_key(path)
+        settings = self._gradle_settings(base)
+        for directory, declared in () if settings is None else settings.project_paths.items():
+            if _gradle_key(declared) == key:
+                return directory
+        return base.joinpath(*path.strip(":").split(":"))
+
+    def identity(self, module: Path) -> ModuleKey | None:
+        build = _build_file(module)
+        if build is None:
+            return None
+        if build.name == _POM:
+            pom = self._build_files.pom(build)
+            if pom is None or not pom.group_id or not pom.artifact_id:
+                return None
+            return ("maven", pom.group_id, pom.artifact_id)
+        base, path = self._gradle_project(module)
+        return ("gradle", str(base), _gradle_key(path))
+
+    def _dependencies(self, module: Path) -> Iterator[Path]:
+        """Yield the module directories a module depends on directly."""
+        build = _build_file(module)
+        if build is None:
+            return
+        identities = self._identities()
+        if build.name == _POM:
+            pom = self._build_files.pom(build)
+            for group, artifact in () if pom is None else pom.dependencies:
+                yield from identities.get(("maven", group, artifact), ())
+            return
+        base, current = self._gradle_project(module)
+        for raw in self._build_files.gradle_dependencies(build):
+            path = _absolute_project_path(raw, current)
+            yield from identities.get(("gradle", str(base), _gradle_key(path)), ())
+            # A project without scanned sources still passes its dependencies on.
+            directory = self._gradle_directory(base, path)
+            if _build_file(directory) is not None:
+                yield directory
+
+    def _identities(self) -> dict[ModuleKey, tuple[Path, ...]]:
+        """Map the identity of every module holding a scanned file to its directories."""
+        if self._by_identity is None:
+            modules = {self.module_of(source_file.parent) for source_file in self._source_files}
+            found: dict[ModuleKey, list[Path]] = {}
+            for module in sorted(m for m in modules if m is not None):
+                key = self.identity(module)
+                if key is not None:
+                    found.setdefault(key, []).append(module)
+            self._by_identity = {key: tuple(paths) for key, paths in found.items()}
+        return self._by_identity
+
+    def reachable(self, module: Path) -> frozenset[Path]:
+        """Return the module and every scanned module it depends on, transitively."""
+        cached = self._reachable.get(module)
+        if cached is not None:
+            return cached
+        seen = {module}
+        pending = [module]
+        while pending:
+            for dependency in self._dependencies(pending.pop()):
+                if dependency not in seen:
+                    seen.add(dependency)
+                    pending.append(dependency)
+        result = frozenset(seen)
+        self._reachable[module] = result
+        return result
+
+    def visible(self, candidates: tuple[Path, ...], importer: Path) -> tuple[Path, ...]:
+        """Keep the candidates the importer's module can see; empty outside any module."""
+        home = self.module_of(importer.parent)
+        if home is None:
+            return ()
+        reachable = self.reachable(home)
+        return tuple(c for c in candidates if self.module_of(c.parent) in reachable)
+
+
 class JavaLanguageAdapter(LanguageAdapter):
     """Java adapter: class-qualified methods, class imports, source-root-agnostic resolution."""
 
@@ -151,6 +496,27 @@ class JavaLanguageAdapter(LanguageAdapter):
         # Suffix index of the last scanned file list, built once per scan and reused by
         # every resolution of that scan: ``(files, file count, index)``.
         self._index_cache: tuple[list[Path], int, dict[str, tuple[Path, ...]]] | None = None
+        # Type paths declared by each file inspected for a nested-class import, keyed by
+        # ``(mtime, size)`` so that every file is parsed at most once while it is unchanged.
+        self._type_paths_cache: dict[Path, tuple[tuple[int, int] | None, frozenset[str] | None]] = {}
+        # Build files parsed for homonymous classes, reused across scans while unchanged, and
+        # the module graph of the current scan, rebuilt with the suffix index.
+        self._build_files = _BuildFiles()
+        self._module_graph: _ModuleGraph | None = None
+
+    def _type_paths(self, source_file: Path) -> frozenset[str] | None:
+        signature = _file_signature(source_file)
+        cached = self._type_paths_cache.get(source_file)
+        if cached is not None and signature is not None and cached[0] == signature:
+            return cached[1]
+        paths = _file_type_paths(source_file) if signature is not None else None
+        self._type_paths_cache[source_file] = (signature, paths)
+        return paths
+
+    def _declares(self, source_file: Path, type_path: str) -> bool:
+        """Tell whether a file declares a (nested) type; an unreadable file is not refuted."""
+        paths = self._type_paths(source_file)
+        return paths is None or type_path in paths
 
     def _index(self, source_files: list[Path]) -> dict[str, tuple[Path, ...]]:
         cached = self._index_cache
@@ -158,7 +524,17 @@ class JavaLanguageAdapter(LanguageAdapter):
             return cached[2]
         index = _path_suffix_index(source_files)
         self._index_cache = (source_files, len(source_files), index)
+        self._module_graph = None
         return index
+
+    def _pick(self, candidates: tuple[Path, ...], importer: Path, source_files: list[Path]) -> Path:
+        """Pick among homonymous class files: visible modules first, then the nearest."""
+        if len(candidates) == 1:
+            return candidates[0]
+        if self._module_graph is None:
+            self._module_graph = _ModuleGraph(source_files, self._build_files)
+        visible = self._module_graph.visible(candidates, importer)
+        return _nearest(visible or candidates, importer)
 
     @property
     def name(self) -> str:
@@ -195,15 +571,20 @@ class JavaLanguageAdapter(LanguageAdapter):
         """Find ``<package path>/<Class>.java`` under any source root of any module.
 
         A nested class (``a.b.Outer.Inner``) resolves to the file of its outermost class
-        (``a/b/Outer.java``): the longest existing prefix file. When several modules hold
-        the same class file, the one closest to the importer wins. Classes outside the
-        scanned files do not resolve.
+        (``a/b/Outer.java``): the longest prefix file that declares ``Outer.Inner``. When
+        several modules hold the same class file, only those the importer's Maven or Gradle
+        module can see (itself and its in-tree dependencies, transitively) are kept, and the
+        one closest to the importer wins; without a visible one, every candidate competes.
+        Classes outside the scanned files do not resolve.
         """
         parts = module.split(".")
         index = self._index(source_files)
-        while len(parts) >= 2:
-            candidates = index.get("/".join(parts) + _JAVA_SUFFIX)
+        for length in range(len(parts), 1, -1):
+            candidates = index.get("/".join(parts[:length]) + _JAVA_SUFFIX)
+            if candidates and length < len(parts):
+                # Fallback on an enclosing class file: it must declare the nested type path.
+                type_path = ".".join(parts[length - 1 :])
+                candidates = tuple(c for c in candidates if self._declares(c, type_path))
             if candidates:
-                return _nearest(candidates, importer)
-            parts = parts[:-1]
+                return self._pick(candidates, importer, source_files)
         return None

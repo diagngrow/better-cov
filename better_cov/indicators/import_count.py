@@ -232,46 +232,59 @@ class ImportCountIndicator(ImportanceIndicator):
         source_files: list[Path],
         analyses: dict[Path, FileAnalysis],
         roots: list[Path],
-    ) -> dict[_ResolutionKey, Path | None]:
+    ) -> dict[_ResolutionKey, tuple[Path, ...]]:
         """Resolve each distinct (adapter, module, importer directory and suffix) once.
 
         Adapters resolve an import from the importer's directory and kind only, so
-        files of the same directory and suffix share their resolutions.
+        files of the same directory and suffix share their resolutions. A reference may
+        stand for several files (the parts of a C# partial type); they are deduplicated.
         """
-        resolutions: dict[_ResolutionKey, Path | None] = {}
+        resolutions: dict[_ResolutionKey, tuple[Path, ...]] = {}
         for adapter, importer, reference in self._references(source_files, analyses):
             key = self._resolution_key(adapter, importer, reference)
             if key not in resolutions:
-                resolutions[key] = adapter.resolve_import(key[1], importer, source_files, roots)
+                targets = adapter.resolve_targets(key[1], importer, source_files, roots)
+                resolutions[key] = tuple(dict.fromkeys(targets))
         return resolutions
 
     def _count(
         self,
         source_files: list[Path],
         analyses: dict[Path, FileAnalysis],
-        resolutions: dict[_ResolutionKey, Path | None],
+        resolutions: dict[_ResolutionKey, tuple[Path, ...]],
     ) -> dict[str, int]:
-        """Count resolved ``path`` and ``path::symbol`` keys in source-file order."""
+        """Count resolved ``path`` and ``path::symbol`` keys in source-file order.
+
+        Each target file of a reference counts once for that reference.
+        """
         symbol_counts: dict[str, int] = defaultdict(int)
         exports_by_file: dict[Path, dict[str, str]] = {}
         for adapter, importer, reference in self._references(source_files, analyses):
-            resolved = resolutions[self._resolution_key(adapter, importer, reference)]
-            if resolved is None:
-                continue
-            path_key = self._path_key(resolved)
-            if not reference.symbols:
-                symbol_counts[path_key] += 1
-                continue
-            exports = self._exports_for(resolved, exports_by_file)
-            for symbol in reference.symbols:
-                local = exports.get(symbol, symbol)
-                # "*" stands for the whole file: a namespace import, or an export that is
-                # the file itself (the default export of a Vue component).
-                if "*" in (symbol, local):
-                    symbol_counts[path_key] += 1
-                else:
-                    symbol_counts[f"{path_key}::{local}"] += 1
+            for target in resolutions[self._resolution_key(adapter, importer, reference)]:
+                self._count_target(target, reference, symbol_counts, exports_by_file)
         return dict(symbol_counts)
+
+    def _count_target(
+        self,
+        target: Path,
+        reference: ImportReference,
+        symbol_counts: dict[str, int],
+        exports_by_file: dict[Path, dict[str, str]],
+    ) -> None:
+        """Count one reference to one resolved file, per imported symbol."""
+        path_key = self._path_key(target)
+        if not reference.symbols:
+            symbol_counts[path_key] += 1
+            return
+        exports = self._exports_for(target, exports_by_file)
+        for symbol in reference.symbols:
+            local = exports.get(symbol, symbol)
+            # "*" stands for the whole file: a namespace import, or an export that is
+            # the file itself (the default export of a Vue component).
+            if "*" in (symbol, local):
+                symbol_counts[path_key] += 1
+            else:
+                symbol_counts[f"{path_key}::{local}"] += 1
 
     def _exports_for(
         self,

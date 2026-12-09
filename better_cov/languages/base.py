@@ -186,3 +186,20 @@ class LanguageAdapter(ABC):
         source_dirs: list[Path],
     ) -> Path | None:
         """Resolve an imported module to one of the scanned source files."""
+
+    def resolve_targets(
+        self,
+        module: str,
+        importer: Path,
+        source_files: list[Path],
+        source_dirs: list[Path],
+    ) -> list[Path]:
+        """Resolve an imported module to every scanned source file it stands for.
+
+        Most languages map a module to one file: the default wraps ``resolve_import``.
+        An adapter whose module may stand for several files (the parts of a C# partial
+        type) overrides it. The result depends only on the module string, the importer's
+        real directory and its suffix, and lists distinct files in a stable order.
+        """
+        resolved = self.resolve_import(module, importer, source_files, source_dirs)
+        return [] if resolved is None else [resolved]

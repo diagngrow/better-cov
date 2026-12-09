@@ -119,7 +119,7 @@ better-cov --coverage-xml target/site/jacoco/jacoco.xml --source-dirs src/main/j
 better-cov --coverage-xml build/reports/jacoco/test/jacocoTestReport.xml --source-dirs src/main/java --language java
 ```
 
-In multi-module builds, pass the project root (or every `src/main/java`) as `--source-dirs`.
+In multi-module builds, pass the project root (or every `src/main/java`) as `--source-dirs`. When several modules declare the same class, an import resolves to the copy that the importer's module can see (itself or the in-tree modules it depends on, transitively, read from `pom.xml` `<dependencies>` or Gradle `project(':x')` / `projects.x` references); among visible copies, or when no build file applies, the copy nearest to the importer wins.
 
 ### PHP with PHPUnit
 

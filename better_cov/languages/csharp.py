@@ -7,18 +7,14 @@ file-level reference per distinct target file, never a reference to the file its
 
 The import pipeline extracts imports from source text alone, then resolves each module
 string. Since the defining files are only known once every scanned file is indexed,
-``extract_imports`` emits ``K`` placeholder references ``cs:<digest>:<k>``, where
-``<digest>`` hashes the file text and ``K`` bounds its distinct target files.
-``resolve_import`` indexes the declarations of every scanned ``.cs`` file once, works out
-the ordered target files of the text with that digest and returns the ``k``-th one, or
-``None``. A module string thus depends on the file text only, and the resolution on the
-importer's directory only (where a type is declared by several projects, the nearest
-definition wins), which keeps the resolution cache of the indicator correct.
-
-A text cannot tell how many files declare the parts of a partial type, so ``K`` is the
-number of its type usages plus ``_EXTRA_PARTS``: each resolved usage has at least one
-target file, and the extra placeholders take the other parts of the partial types it
-uses. ``global using`` directives apply to the project (the nearest ``.csproj``
+``extract_imports`` emits one placeholder reference ``cs:<digest>`` per file that uses
+types, where ``<digest>`` hashes the file text. ``resolve_targets`` indexes the
+declarations of every scanned ``.cs`` file once and returns every distinct file defining
+a type used by the text with that digest, sorted: all the parts of a partial type, however
+many files declare them. A module string thus depends on the file text only, and the
+resolution on the importer's directory only (where a type is declared by several
+projects, the nearest definition wins), which keeps the resolution cache of the indicator
+correct. ``global using`` directives apply to the project (the nearest ``.csproj``
 directory) that declares them, never to the other projects of the scan.
 """
 
@@ -66,8 +62,6 @@ _MEMBER_CONTAINERS = frozenset(
 )
 _MAX_CACHED_MODELS = 65536
 _PROJECT_FILE = ".csproj"
-# Placeholders beyond the type usages of a file, for the extra parts of partial types.
-_EXTRA_PARTS = 16
 # Parents whose ``type`` (or ``returns``, ``right``) child, or every child, names a type.
 _TYPE_FIELDS = ("type", "returns")
 _TYPE_LISTS = frozenset({"attribute", "base_list", "type_argument_list"})
@@ -363,14 +357,13 @@ class _Project:
                 )
         return self._project_dirs[directory]
 
-    def target(self, digest: str, directory: Path, rank: int) -> Path | None:
-        """Return the ``rank``-th distinct file defining a type used by that text, for
-        an importer of ``directory``."""
+    def targets(self, digest: str, directory: Path) -> tuple[Path, ...]:
+        """Return the distinct files defining a type used by that text, sorted, for an
+        importer of ``directory``."""
         key = (digest, directory)
         if key not in self._targets:
-            self._targets[key] = self._compute_targets(digest, directory)
-        targets = self._targets[key]
-        return targets[rank] if 0 <= rank < len(targets) else None
+            self._targets[key] = tuple(sorted(self._compute_targets(digest, directory)))
+        return self._targets[key]
 
     def _compute_targets(self, digest: str, directory: Path) -> tuple[Path, ...]:
         model = self.models.get(digest)
@@ -522,11 +515,11 @@ class CSharpLanguageAdapter(LanguageAdapter):
         return _function_ranges(source)
 
     def extract_imports(self, source: str, suffix: str) -> list[ImportReference]:
-        """Emit one placeholder reference per possible target file (see module doc)."""
+        """Emit one placeholder reference for the types the file uses (see module doc)."""
         digest = _digest(source)
-        model = _file_model(source, digest)
-        count = len(model.uses) + _EXTRA_PARTS if model.uses else 0
-        return [ImportReference(f"{_MODULE_PREFIX}{digest}:{rank}") for rank in range(count)]
+        if not _file_model(source, digest).uses:
+            return []
+        return [ImportReference(f"{_MODULE_PREFIX}{digest}")]
 
     def resolve_import(
         self,
@@ -535,13 +528,22 @@ class CSharpLanguageAdapter(LanguageAdapter):
         source_files: list[Path],
         source_dirs: list[Path],
     ) -> Path | None:
-        """Resolve a placeholder reference to the file defining a used type."""
-        if not module.startswith(_MODULE_PREFIX):
-            return None
-        digest, _, rank = module[len(_MODULE_PREFIX) :].partition(":")
-        if not rank.isdigit():
-            return None
-        return self._project_for(source_files).target(digest, importer.parent, int(rank))
+        """Resolve a placeholder reference to the first file defining a used type."""
+        targets = self.resolve_targets(module, importer, source_files, source_dirs)
+        return targets[0] if targets else None
+
+    def resolve_targets(
+        self,
+        module: str,
+        importer: Path,
+        source_files: list[Path],
+        source_dirs: list[Path],
+    ) -> list[Path]:
+        """Resolve a placeholder reference to every file defining a used type, sorted."""
+        digest = module.removeprefix(_MODULE_PREFIX)
+        if digest == module or not digest:
+            return []
+        return list(self._project_for(source_files).targets(digest, importer.parent))
 
     def _project_for(self, source_files: list[Path]) -> _Project:
         """Index the scanned files once per file list.
