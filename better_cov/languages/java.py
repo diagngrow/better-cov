@@ -292,7 +292,8 @@ def _parse_pom(pom: Path) -> _MavenPom | None:
 def _aggregated_module(pom_dir: Path, entry: str) -> Path:
     """Return the directory of a ``<module>`` entry, which may also name a POM file."""
     candidate = Path(os.path.normpath(pom_dir / entry))
-    return candidate.parent if candidate.suffix == ".xml" else candidate
+    # Only a file names a POM: a directory called ``mid.xml`` is the module itself.
+    return candidate.parent if candidate.is_file() else candidate
 
 
 def _gradle_source(path: Path) -> str | None:
