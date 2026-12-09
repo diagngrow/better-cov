@@ -127,15 +127,22 @@ def _psr4_rules(composer: Path, mtime_ns: int) -> tuple[Psr4Rule, ...]:
     for section in _AUTOLOAD_SECTIONS:
         autoload = config.get(section) if isinstance(config, dict) else None
         mapping = autoload.get("psr-4") if isinstance(autoload, dict) else None
-        if not isinstance(mapping, dict):
-            continue
-        for prefix, directories in mapping.items():
-            if not isinstance(prefix, str):
-                continue
-            for directory in [directories] if isinstance(directories, str) else directories or []:
-                if isinstance(directory, str):
-                    rules.append(Psr4Rule(prefix.strip("\\"), composer.parent / directory))
+        if isinstance(mapping, dict):
+            rules.extend(_mapping_rules(composer.parent, mapping))
     return tuple(sorted(rules, key=lambda rule: len(rule.prefix), reverse=True))
+
+
+def _mapping_rules(project: Path, mapping: dict[object, object]) -> list[Psr4Rule]:
+    """Rules of one ``psr-4`` mapping: a prefix maps to one directory or a list of them."""
+    rules: list[Psr4Rule] = []
+    for prefix, directories in mapping.items():
+        if not isinstance(prefix, str):
+            continue
+        listed = [directories] if isinstance(directories, str) else directories or []
+        for directory in listed if isinstance(listed, list) else []:
+            if isinstance(directory, str):
+                rules.append(Psr4Rule(prefix.strip("\\"), project / directory))
+    return rules
 
 
 def _candidates(class_name: str, rules: tuple[Psr4Rule, ...]) -> Iterator[Path]:

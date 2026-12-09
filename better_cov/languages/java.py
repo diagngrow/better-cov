@@ -22,6 +22,7 @@ def _java_language() -> Language:
     import tree_sitter_java
 
     return Language(tree_sitter_java.language())
+_JAVA_SUFFIX = ".java"
 _TYPE_DECLARATIONS = {
     "annotation_type_declaration",
     "class_declaration",
@@ -108,7 +109,7 @@ def _path_suffix_index(source_files: tuple[Path, ...]) -> dict[str, Path]:
     """Map every path suffix of the scanned ``.java`` files to the first file ending with it."""
     index: dict[str, Path] = {}
     for source_file in source_files:
-        if source_file.suffix != ".java":
+        if source_file.suffix != _JAVA_SUFFIX:
             continue
         parts = str(source_file).replace("\\", "/").split("/")
         for position in range(len(parts)):
@@ -125,7 +126,7 @@ class JavaLanguageAdapter(LanguageAdapter):
 
     @property
     def extensions(self) -> frozenset[str]:
-        return frozenset({".java"})
+        return frozenset({_JAVA_SUFFIX})
 
     def extract_function_ranges(self, source: str, suffix: str) -> list[FunctionRange]:
         root, data = _parse(source)
@@ -161,7 +162,7 @@ class JavaLanguageAdapter(LanguageAdapter):
             return None
         index = _path_suffix_index(tuple(source_files))
         while len(parts) >= 2:
-            found = index.get("/".join(parts) + ".java")
+            found = index.get("/".join(parts) + _JAVA_SUFFIX)
             if found is not None:
                 return found
             if not parts[-2][:1].isupper():

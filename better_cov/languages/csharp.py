@@ -23,6 +23,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
+from typing import cast
 
 from tree_sitter import Language, Node, Parser
 
@@ -122,20 +123,23 @@ def _segments(node: Node, data: bytes) -> list[str] | None:
         name = node.child_by_field_name("name")
         return _segments(name, data) if name is not None else None
     if kind == "qualified_name":
-        qualifier = node.child_by_field_name("qualifier")
-        name = node.child_by_field_name("name")
-        if qualifier is None or name is None:
-            return None
-        head, tail = _segments(qualifier, data), _segments(name, data)
-        return head + tail if head is not None and tail is not None else None
+        return _joined_segments(
+            node.child_by_field_name("qualifier"), node.child_by_field_name("name"), data
+        )
     if kind == "member_access_expression":
         expression = node.child_by_field_name("expression")
-        name = node.child_by_field_name("name")
-        if expression is None or name is None or expression.type not in _CHAINABLE:
+        if expression is not None and expression.type not in _CHAINABLE:
             return None
-        head, tail = _segments(expression, data), _segments(name, data)
-        return head + tail if head is not None and tail is not None else None
+        return _joined_segments(expression, node.child_by_field_name("name"), data)
     return None
+
+
+def _joined_segments(head: Node | None, tail: Node | None, data: bytes) -> list[str] | None:
+    """Segments of ``head`` followed by those of ``tail``, or ``None`` if either fails."""
+    if head is None or tail is None:
+        return None
+    left, right = _segments(head, data), _segments(tail, data)
+    return left + right if left is not None and right is not None else None
 
 
 def _is_chain_member(node: Node) -> bool:
@@ -235,7 +239,7 @@ class _ModelBuilder:
         owner = scope.container
         full = f"{owner}.{name}" if owner else name
         self.declared.append(full)
-        return replace(scope, types=(full, *scope.types))
+        return cast(_Scope, replace(scope, types=(full, *scope.types)))
 
     def _chain(self, node: Node, scope: _Scope) -> None:
         parent = node.parent

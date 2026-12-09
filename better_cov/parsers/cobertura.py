@@ -355,25 +355,37 @@ def parse_coverage_xml(
     root = tree.getroot()
     if root.tag == "report":
         return parse_jacoco_root(root)
-    roots = [Path(item).resolve() for item in source_roots] if source_roots else [xml_dir]
-    scanned_roots = list(roots)
-    report_sources: list[str] = []
-    for source in root.findall(".//sources/source"):
-        if source.text and source.text.strip():
-            report_sources.append(source.text.strip())
-            candidate = Path(source.text.strip()).expanduser()
-            roots.append((xml_dir / candidate).resolve() if not candidate.is_absolute() else candidate)
+    scanned_roots = [Path(item).resolve() for item in source_roots] if source_roots else [xml_dir]
+    report_sources = [
+        source.text.strip()
+        for source in root.findall(".//sources/source")
+        if source.text and source.text.strip()
+    ]
+    roots = scanned_roots + [_report_source_root(source, xml_dir) for source in report_sources]
 
     results: list[FunctionCoverage] = []
-
     for package in root.iter("package"):
         for cls in package.iter("class"):
-            filename = cls.get("filename", "<unknown>")
-            adapter = detect_language_adapter(filename, language)
-            if adapter is not None and adapter.locates_report_files:
-                located = locate_report_file(filename, report_sources, scanned_roots)
-                if located is not None:
-                    filename = str(located)
+            filename = _report_filename(
+                cls.get("filename", "<unknown>"), language, report_sources, scanned_roots
+            )
             results.extend(_class_coverage(cls, filename, xml_dir, roots, language))
-
     return results
+
+
+def _report_source_root(source: str, xml_dir: Path) -> Path:
+    """A report ``<source>`` as a directory, relative ones read from the report's folder."""
+    candidate = Path(source).expanduser()
+    return candidate if candidate.is_absolute() else (xml_dir / candidate).resolve()
+
+
+def _report_filename(
+    filename: str, language: str, report_sources: list[str], scanned_roots: list[Path]
+) -> str:
+    """The scanned file a report entry describes, for languages whose tools run in
+    containers; the report's own path otherwise."""
+    adapter = detect_language_adapter(filename, language)
+    if adapter is None or not adapter.locates_report_files:
+        return filename
+    located = locate_report_file(filename, report_sources, scanned_roots)
+    return str(located) if located is not None else filename

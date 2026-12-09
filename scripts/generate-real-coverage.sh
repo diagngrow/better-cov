@@ -56,7 +56,7 @@ generate() {
   echo "✓ $project → $(ls "$PROJECTS/$project/coverage")"
 }
 
-if [ "$#" -eq 0 ]; then
+if [[ "$#" -eq 0 ]]; then
   set -- real_vue real_java real_php real_csharp
 fi
 for project in "$@"; do

@@ -21,6 +21,9 @@ Repositories come from positional directories and/or a JSON manifest::
 Relative ``path`` values are resolved against the manifest's directory. With
 ``--fetch``, missing repositories are shallow-cloned at ``commit``.
 
+Every path given to the script (repositories, manifest, work directory, outputs)
+must lie inside the directory it is run from.
+
 Examples::
 
     python scripts/benchmark.py --manifest corpus.json --version 0.3.0
@@ -33,6 +36,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -60,6 +64,9 @@ EXTENSION_LANGUAGE: dict[str, str] = {
     for language, extensions in LANGUAGE_EXTENSIONS.items()
     for extension in extensions
 }
+# Values accepted by better-cov's --language, and the shape of a published version.
+LANGUAGE_CHOICES = ("auto", "python", "javascript", "typescript", "java", "php", "csharp")
+_VERSION_PATTERN = re.compile(r"\d+\.\d+\.\d+")
 # Directories better-cov itself skips while collecting sources.
 IGNORED_PARTS = frozenset({".git", ".venv", "node_modules"})
 
@@ -116,17 +123,39 @@ class Runner:
     command: list[str]
 
 
-def load_manifest(manifest: Path) -> list[RepoSpec]:
-    """Read repository specs from a JSON manifest."""
+def contained(path: Path, root: Path) -> Path:
+    """Resolve ``path`` and refuse it unless it lies inside ``root``.
+
+    Every path the benchmark reads, writes or runs comes from its command line or
+    from a manifest: keeping them under the directory it is run from prevents a
+    mistyped or crafted argument from reaching the rest of the file system.
+    """
+    resolved = os.path.realpath(path)
+    base = os.path.realpath(root)
+    if os.path.commonpath([resolved, base]) != base:
+        raise SystemExit(f"{path} is outside {base}: run the benchmark from a parent directory")
+    return Path(resolved)
+
+
+def published_version(value: str) -> str:
+    """Accept only a release number such as ``0.3.0``."""
+    if not _VERSION_PATTERN.fullmatch(value):
+        raise argparse.ArgumentTypeError(f"not a release number: {value!r}")
+    return value
+
+
+def load_manifest(manifest: Path, root: Path) -> list[RepoSpec]:
+    """Read repository specs from a JSON manifest; every path stays inside ``root``."""
+    manifest = contained(manifest, root)
     data = json.loads(manifest.read_text(encoding="utf-8"))
-    base = manifest.resolve().parent
+    base = manifest.parent
     specs: list[RepoSpec] = []
     for entry in data.get("repos", []):
         path = Path(entry.get("path") or entry["name"]).expanduser()
         specs.append(
             RepoSpec(
                 name=entry.get("name") or path.name,
-                path=path if path.is_absolute() else base / path,
+                path=contained(path if path.is_absolute() else base / path, root),
                 origin=entry.get("origin", ""),
                 commit=entry.get("commit", ""),
             )
@@ -384,7 +413,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     flavour = parser.add_mutually_exclusive_group()
     flavour.add_argument(
-        "--version", action="append", help="Published better-cov version"
+        "--version",
+        action="append",
+        type=published_version,
+        help="Published better-cov version",
     )
     flavour.add_argument(
         "--local", action="store_true", help="Benchmark the working tree"
@@ -396,7 +428,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="better-cov working tree used by --local (default: this checkout)",
     )
     parser.add_argument("--runs", type=int, default=3, help="Runs per repository")
-    parser.add_argument("--language", default="auto", help="Value passed to --language")
+    parser.add_argument(
+        "--language",
+        default="auto",
+        choices=LANGUAGE_CHOICES,
+        help="Value passed to --language",
+    )
     parser.add_argument(
         "--only-languages",
         help="Comma-separated languages to list in the report "
@@ -408,26 +445,43 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Entry point."""
-    args = build_parser().parse_args(argv)
-    specs = [RepoSpec(name=path.resolve().name, path=path) for path in args.repos]
+def _specs(args: argparse.Namespace, root: Path) -> list[RepoSpec]:
+    """Repositories from positional directories and the manifest, fetched if asked."""
+    specs = [
+        RepoSpec(name=path.resolve().name, path=contained(path, root)) for path in args.repos
+    ]
     if args.manifest:
-        specs.extend(load_manifest(args.manifest))
+        specs.extend(load_manifest(args.manifest, root))
     if not specs:
         raise SystemExit("no repository given (positional directories or --manifest)")
     if args.fetch:
         for spec in specs:
             fetch_repo(spec)
-    languages = set(args.only_languages.split(",")) if args.only_languages else None
-    if args.local:
-        runners = [local_runner(args.project.resolve())]
-    else:
-        runners = [
-            published_runner(v, args.cache_dir) for v in args.version or ["0.3.0"]
-        ]
+    return specs
 
-    work_root = args.work_dir or Path(tempfile.mkdtemp(prefix="better-cov-bench-"))
+
+def _runners(args: argparse.Namespace, root: Path) -> list[Runner]:
+    """The better-cov flavours to measure: the working tree or published releases."""
+    if args.local:
+        return [local_runner(contained(args.project, root))]
+    cache_dir = (
+        args.cache_dir if args.cache_dir == DEFAULT_CACHE_DIR else contained(args.cache_dir, root)
+    )
+    return [published_runner(version, cache_dir) for version in args.version or ["0.3.0"]]
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point. Paths given on the command line must lie inside the current directory."""
+    args = build_parser().parse_args(argv)
+    root = Path.cwd()
+    specs = _specs(args, root)
+    languages = set(args.only_languages.split(",")) if args.only_languages else None
+    runners = _runners(args, root)
+    work_root = (
+        contained(args.work_dir, root)
+        if args.work_dir
+        else Path(tempfile.mkdtemp(prefix="better-cov-bench-"))
+    )
     results: list[BenchmarkResult] = []
     for runner in runners:
         for spec in specs:
@@ -449,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
     print(markdown_table(results))
     if args.json_output:
         payload = {"results": [asdict(item) for item in results]}
-        args.json_output.write_text(
+        contained(args.json_output, root).write_text(
             json.dumps(payload, indent=2) + "\n", encoding="utf-8"
         )
     return 1 if any(item.error for item in results) else 0

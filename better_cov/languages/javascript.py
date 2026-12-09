@@ -652,8 +652,8 @@ class JavaScriptLanguageAdapter(LanguageAdapter):
         return (*_JS_EXTENSIONS, VUE_EXTENSION)
 
     def _lang(self, suffix: str) -> str:
-        """Return the script language of a non-Vue file suffix."""
-        return "js"
+        """Return the script language of a non-Vue file suffix (JSX uses the JS grammar)."""
+        return "jsx" if suffix.lower() == ".jsx" else "js"
 
     def _script_lang(self, suffix: str) -> str:
         """Return ``"vue"`` for a component, else the script language of the suffix."""

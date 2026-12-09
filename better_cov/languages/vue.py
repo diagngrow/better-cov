@@ -21,7 +21,7 @@ _SCRIPT = re.compile(
     r"<script\b(?P<attrs>[^>]*?)(?:/>|>(?P<body>.*?)</script\s*>)",
     re.DOTALL | re.IGNORECASE,
 )
-_LANG = re.compile(r"""\blang\s*=\s*["']?(?P<lang>[A-Za-z]+)""", re.IGNORECASE)
+_LANG = re.compile(r"""\blang\s*=\s*["']?(?P<lang>[a-z]+)""", re.IGNORECASE)
 _NOT_LINE_BREAK = re.compile(r"[^\r\n]")
 
 
