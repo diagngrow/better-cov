@@ -20,11 +20,13 @@ _DEFAULT_LANG = "js"
 #: An HTML comment (skipped: a commented-out block is not code), a ``<script>`` block, or
 #: any other opening tag (skipped, so that a ``<!--`` inside one of its attribute values is
 #: not read as a comment). A ``>`` ends a tag's attributes only outside a quoted value
-#: (``generic="T extends X<Y>"``).
+#: (``generic="T extends X<Y>"``); an unquoted ``<`` cannot belong to a tag, which keeps
+#: the scan linear on unfinished files. An unclosed comment or ``<script>`` runs to the end
+#: of the file, for the same reason.
 _SCRIPT = re.compile(
     r"<!--.*?(?:-->|\Z)"
-    r"|<script\b(?P<attrs>(?:[^>\"']|\"[^\"]*\"|'[^']*')*?)(?:/>|>(?P<body>.*?)</script\s*>)"
-    r"|<[a-z][^\s/>\"']*(?:[\s/](?:[^>\"']|\"[^\"]*\"|'[^']*')*)?>",
+    r"|<script\b(?P<attrs>(?:[^<>\"']|\"[^\"]*\"|'[^']*')*?)(?:/>|>(?P<body>.*?)(?:</script\s*>|\Z))"
+    r"|<[a-z][^\s/<>\"']*(?:[\s/](?:[^<>\"']|\"[^\"]*\"|'[^']*')*)?>",
     re.DOTALL | re.IGNORECASE,
 )
 _LANG = re.compile(r"""\blang\s*=\s*["']?(?P<lang>[a-z]+)""", re.IGNORECASE)

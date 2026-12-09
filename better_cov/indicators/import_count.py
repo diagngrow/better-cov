@@ -42,7 +42,6 @@ def _signature(source_files: list[Path]) -> _Signature:
     return tuple(entries)
 
 
-@lru_cache(maxsize=65536)
 def _parent_project_files(root: Path) -> list[Path]:
     """Project files directly in the parent directories of a source root."""
     found: list[Path] = []
@@ -59,6 +58,7 @@ def _parent_project_files(root: Path) -> list[Path]:
     return found
 
 
+@lru_cache(maxsize=65536)
 def _real_parent(importer: Path) -> Path:
     return Path(os.path.realpath(importer)).parent
 
