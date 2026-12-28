@@ -6,7 +6,8 @@ Compilers write methods that do not exist in the source code: the ``MoveNext`` o
 is attached to the source method it comes from, and their lines are merged.
 
 A method keeps its report name when it is unique in its class (``compute`` in C#,
-``Pricing.compute`` in Java); overloads are shown ``Class.method(TypeA, TypeB)`` with
+``Pricing.compute`` in Java; ``Pricing.compute`` in C# too when another class of the
+file has a ``compute``); overloads are shown ``Class.method(TypeA, TypeB)`` with
 the simple types of their signature. Constructors are named after their class in both
 languages (``Cart.Cart``, ``Cart.Cart(int)``), static initializers ``Cart.static``
 (``static`` is a keyword: no method has that name). Line numbers are never part of a
@@ -235,6 +236,12 @@ def merge_methods(
             heads.append(head)
         members[id(head)].append(method)
 
+    # A bare name (coverlet) shared by two classes of the file is qualified with its
+    # class: ``A.Run`` and ``B.Run`` stay two functions.
+    owners_by_name: dict[str, set[str]] = {}
+    for head in heads:
+        owners_by_name.setdefault(head.name, set()).add(head.owner)
+
     named: dict[str, list[ReportedMethod]] = {}
     for head in heads:
         overloads = {m.parameters for m in sources.get((head.owner, head.name), [])}
@@ -243,7 +250,8 @@ def merge_methods(
         elif head.name in _STATIC_INITIALIZERS:
             display, always_qualified = _STATIC_NAME, True
         else:
-            display, always_qualified = head.name, qualified
+            display = head.name
+            always_qualified = qualified or len(owners_by_name[head.name]) > 1
         if len(overloads) > 1:
             name = f"{head.owner}.{display}({', '.join(head.parameters)})"
         else:

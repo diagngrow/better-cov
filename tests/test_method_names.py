@@ -89,6 +89,26 @@ def test_lambda_of_an_overloaded_method_joins_the_overload_written_before_it() -
     ]
 
 
+def test_same_method_name_in_two_csharp_classes_of_one_file_stays_two_functions() -> None:
+    """``A.Run`` covered and ``B.Run`` not covered, in one C# file: two functions
+    qualified by their class, each with its own coverage (0.3.0 gave two as well)."""
+    def method(owner: str, covered: int) -> ReportedMethod:
+        return ReportedMethod(owner, "Run", (), False, 1, float(covered), covered, 1)
+
+    functions = merge_methods(
+        "Jobs.cs",
+        [method("A", 1), method("B", 0), ReportedMethod("A", "Stop", (), False, 9, 1.0, 1, 1)],
+        qualified=False,
+        constructors=CSHARP_CONSTRUCTORS,
+    )
+
+    assert [(f.function, f.lines_covered, f.lines_total) for f in functions] == [
+        ("A.Run", 1, 1),
+        ("B.Run", 0, 1),
+        ("Stop", 1, 1),
+    ]
+
+
 def test_relative_paths_use_the_project_dir(tmp_path, monkeypatch, capsys) -> None:
     """D-2: with ``PROJECT_DIR``, a located file is named relative to it, wherever the
     CLI runs."""
