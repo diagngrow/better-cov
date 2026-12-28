@@ -39,7 +39,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from xml.sax.saxutils import quoteattr
+from xml.sax.saxutils import escape, quoteattr
 
 _IGNORED = {".git", ".venv", "node_modules", "vendor", "bin", "obj", "target", "build", "dist"}
 _LANGUAGES = {
@@ -108,7 +108,7 @@ def minimal_report(root: Path, files: list[Path], target: Path) -> Path:
             f"<methods/><lines>{line_xml}</lines></class>"
         )
     target.write_text(
-        f"<coverage><sources><source>{root}</source></sources><packages><package name=\"all\">"
+        f"<coverage><sources><source>{escape(str(root))}</source></sources><packages><package name=\"all\">"
         f"<classes>{''.join(classes)}</classes></package></packages></coverage>",
         encoding="utf-8",
     )
