@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import TypeVar
 from xml.etree import ElementTree
 
-from tree_sitter import Language, Node, Parser
+from tree_sitter import Language, Node, Parser, Query, QueryCursor
 
 from better_cov.languages.base import FunctionRange, ImportReference, LanguageAdapter
 
@@ -156,13 +156,35 @@ def _is_class_name(name: str) -> bool:
     return name[:1].isupper()
 
 
+_USED_NAME_NODES = frozenset(
+    {
+        *_TYPE_DECLARATIONS,
+        "type_parameter",
+        "type_identifier",
+        "scoped_type_identifier",
+        "method_invocation",
+        "field_access",
+        "marker_annotation",
+        "annotation",
+    }
+)
+
+
+@lru_cache(maxsize=1)
+def _used_names_query() -> Query:
+    """Every node ``_used_names`` reads, found by one Tree-sitter query, in C."""
+    return Query(_java_language(), " ".join(f"({kind}) @node" for kind in sorted(_USED_NAME_NODES)))
+
+
 def _used_names(root: Node, data: bytes) -> tuple[list[str], list[str], set[str]]:
     """Return the simple class names used, the qualified names written, and the names the
     file declares itself (its types and type parameters), in source order."""
     simple: list[str] = []
     qualified: list[str] = []
     declared: set[str] = set()
-    for node in _walk(root):
+    found = QueryCursor(_used_names_query()).captures(root).get("node", [])
+    # Sorted by start, then by decreasing end: the pre-order of ``_walk``.
+    for node in sorted(found, key=lambda item: (item.start_byte, -item.end_byte)):
         parent = node.parent
         if node.type in _TYPE_DECLARATIONS:
             declared.add(_text(node.child_by_field_name("name"), data))
