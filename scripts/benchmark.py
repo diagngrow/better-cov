@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Time and memory benchmark of better-cov on repositories passed as arguments.
+
+Each variant is a command line that runs better-cov (an installed version, another
+virtual environment, ``uvx --from better-cov==0.3.0 better-cov``...). For every
+repository and variant, the command runs ``--repeat`` times in a fresh process; the
+median wall time, user CPU time and peak memory (RSS of the child processes) are kept
+and printed as a Markdown table. Repositories are named by their main language and
+their number of source files only: the table can be published without naming them.
+
+A repository without a coverage report gets a minimal Cobertura report (every
+non-empty line of every source file, never hit): only the analysis of the sources is
+measured then. No data of the measured repositories is written in this repository.
+
+Example::
+
+    python scripts/benchmark.py ~/work/repo-a ~/work/repo-b \\
+        --variant "0.3.0=uvx --from better-cov==0.3.0 better-cov" \\
+        --variant "new=uv run --project . better-cov" \\
+        --variant "new, --jobs 1=uv run --project . better-cov --jobs 1" \\
+        --repeat 3
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from xml.sax.saxutils import quoteattr
+
+_IGNORED = {".git", ".venv", "node_modules", "vendor", "bin", "obj", "target", "build", "dist"}
+_LANGUAGES = {
+    ".py": "Python",
+    ".js": "JS/TS",
+    ".jsx": "JS/TS",
+    ".mjs": "JS/TS",
+    ".cjs": "JS/TS",
+    ".ts": "JS/TS",
+    ".tsx": "JS/TS",
+    ".mts": "JS/TS",
+    ".cts": "JS/TS",
+    ".vue": "JS/TS",
+    ".java": "Java",
+    ".php": "PHP",
+    ".cs": "C#",
+}
+_REPORTS = ("coverage.xml", "coverage/cobertura-coverage.xml", "coverage/cobertura.xml")
+
+
+@dataclass(frozen=True)
+class Measure:
+    wall: float
+    user: float
+    rss_mb: float
+
+
+def source_files(root: Path) -> list[Path]:
+    found: list[Path] = []
+    for current, directories, names in os.walk(root):
+        directories[:] = sorted(d for d in directories if d not in _IGNORED)
+        found.extend(Path(current, name) for name in sorted(names) if Path(name).suffix in _LANGUAGES)
+    return found
+
+
+def describe(files: list[Path]) -> str:
+    """``JS/TS, 1234 files``: the main language and the number of source files."""
+    if not files:
+        return "no source file"
+    language, _ = Counter(_LANGUAGES[path.suffix] for path in files).most_common(1)[0]
+    return f"{language}, {len(files)} files"
+
+
+def minimal_report(root: Path, files: list[Path], target: Path) -> Path:
+    """Write a Cobertura report listing every non-empty line of ``files``, never hit."""
+    classes = []
+    for path in files:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        numbers = [index for index, line in enumerate(lines, start=1) if line.strip()]
+        line_xml = "".join(f'<line number="{number}" hits="0"/>' for number in numbers)
+        relative = path.relative_to(root).as_posix()
+        classes.append(
+            f"<class name={quoteattr(relative)} filename={quoteattr(relative)} line-rate=\"0\">"
+            f"<methods/><lines>{line_xml}</lines></class>"
+        )
+    target.write_text(
+        f"<coverage><sources><source>{root}</source></sources><packages><package name=\"all\">"
+        f"<classes>{''.join(classes)}</classes></package></packages></coverage>",
+        encoding="utf-8",
+    )
+    return target
+
+
+def find_report(root: Path) -> Path | None:
+    return next((root / name for name in _REPORTS if (root / name).is_file()), None)
+
+
+def measure_once(command: list[str]) -> Measure:
+    """Run ``command`` in a fresh measuring process and return its own measures."""
+    probe = subprocess.run(
+        [sys.executable, __file__, "--measure", "--", *command],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        raise RuntimeError(f"command failed: {shlex.join(command)}\n{probe.stderr[-2000:]}")
+    data = json.loads(probe.stdout.strip().splitlines()[-1])
+    return Measure(data["wall"], data["user"], data["rss_mb"])
+
+
+def _measure_child(command: list[str]) -> int:
+    import resource
+
+    start = time.perf_counter()
+    completed = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
+    wall = time.perf_counter() - start
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    # ru_maxrss is in bytes on macOS, in kilobytes on Linux.
+    divisor = 1024 * 1024 if sys.platform == "darwin" else 1024
+    if completed.returncode not in (0, 1):
+        sys.stderr.write(completed.stderr.decode("utf-8", errors="replace"))
+        return completed.returncode
+    print(json.dumps({"wall": wall, "user": usage.ru_utime, "rss_mb": usage.ru_maxrss / divisor}))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--measure"]:
+        return _measure_child(argv[2:] if argv[1:2] == ["--"] else argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("repositories", nargs="+", type=Path)
+    parser.add_argument(
+        "--variant",
+        action="append",
+        required=True,
+        metavar="LABEL=COMMAND",
+        help="Label and command line running better-cov (repeatable)",
+    )
+    parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--language", default="auto")
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Directory for variants whose label contains 'cache' (emptied before a cold run)",
+    )
+    args = parser.parse_args(argv)
+
+    variants = []
+    for raw in args.variant:
+        label, _, command = raw.partition("=")
+        variants.append((label.strip(), shlex.split(command)))
+
+    print("| Repository | Variant | Wall (s) | User CPU (s) | Peak RSS (MB) |")
+    print("| --- | --- | ---: | ---: | ---: |")
+    with tempfile.TemporaryDirectory() as scratch:
+        for index, repository in enumerate(args.repositories):
+            root = repository.expanduser().resolve()
+            files = source_files(root)
+            report = find_report(root) or minimal_report(
+                root, files, Path(scratch) / f"report-{index}.xml"
+            )
+            output = Path(scratch) / "out.json"
+            for label, command in variants:
+                full = [
+                    *command,
+                    "--coverage-xml", str(report),
+                    "--source-dirs", str(root),
+                    "--language", args.language,
+                    "--output", str(output),
+                    "--top-n", "0",
+                ]
+                if "cache" in label and args.cache_dir is not None:
+                    full += ["--cache-dir", str(args.cache_dir)]
+                    if "cold" in label:
+                        subprocess.run(["rm", "-rf", str(args.cache_dir)], check=False)
+                measures = []
+                for _ in range(args.repeat):
+                    if "cold" in label and args.cache_dir is not None:
+                        subprocess.run(["rm", "-rf", str(args.cache_dir)], check=False)
+                    measures.append(measure_once(full))
+                print(
+                    f"| {describe(files)} | {label} "
+                    f"| {statistics.median(m.wall for m in measures):.2f} "
+                    f"| {statistics.median(m.user for m in measures):.2f} "
+                    f"| {statistics.median(m.rss_mb for m in measures):.0f} |",
+                    flush=True,
+                )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
