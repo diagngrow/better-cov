@@ -3,11 +3,18 @@
 Using a class counts for its whole file (no symbols): a PHP file declares one class. A
 class is used through ``use``, but also without it: from the same namespace, by its
 fully qualified name, as a trait pulled into a class body.
+
+Every ``composer.json`` under the source roots and in their parent directories gives its
+PSR-4 rules (``vendor/``, ``node_modules/`` and ``.git/`` excluded). Among the rules whose
+prefix matches a class and whose target file is scanned, the longest prefix wins, then
+the ``composer.json`` of the importer or of its nearest parent directory, then the
+shallowest one, then the alphabetical path.
 """
 
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
@@ -37,6 +44,7 @@ _CLASS_LIKE = {
 }
 _COMPOSER_FILE = "composer.json"
 _AUTOLOAD_SECTIONS = ("autoload", "autoload-dev")
+_COMPOSER_IGNORED_DIRS = frozenset({"vendor", "node_modules", ".git"})
 #: Names that never designate a class of the project.
 _NOT_CLASSES = frozenset(
     {
@@ -60,6 +68,15 @@ class Psr4Rule:
 
     prefix: str
     directory: Path
+
+
+@dataclass(frozen=True)
+class _ComposerRule:
+    """A PSR-4 rule with the ``composer.json`` declaring it and its rank in the file."""
+
+    rule: Psr4Rule
+    composer_dir: Path
+    position: int
 
 
 def _parse(source: str) -> tuple[Node, bytes]:
@@ -191,12 +208,52 @@ def _scoped_nodes(root: Node, data: bytes) -> Iterator[tuple[str, Node]]:
             yield namespace, node
 
 
-def _nearest_composer_file(directory: Path) -> Path | None:
-    for candidate in (directory, *directory.parents):
-        composer = candidate / _COMPOSER_FILE
-        if composer.is_file():
-            return composer
-    return None
+def _composer_files(roots: list[Path]) -> list[Path]:
+    """``composer.json`` files below the roots and in their parent directories, sorted."""
+    found: set[Path] = set()
+    for root in roots:
+        for parent in (root, *root.parents):
+            candidate = parent / _COMPOSER_FILE
+            if candidate.is_file():
+                found.add(candidate)
+        if not root.is_dir():
+            continue
+        for current, directories, names in os.walk(root):
+            directories[:] = sorted(d for d in directories if d not in _COMPOSER_IGNORED_DIRS)
+            if _COMPOSER_FILE in names:
+                found.add(Path(current, _COMPOSER_FILE))
+    return sorted(found, key=str)
+
+
+def _composer_rules(roots: list[Path]) -> tuple[_ComposerRule, ...]:
+    rules: list[_ComposerRule] = []
+    for composer in _composer_files(roots):
+        try:
+            mtime = composer.stat().st_mtime_ns
+        except OSError:
+            continue
+        for position, rule in enumerate(_psr4_rules(composer, mtime)):
+            rules.append(_ComposerRule(rule, composer.parent, position))
+    return tuple(rules)
+
+
+def _matches(class_name: str, prefix: str) -> bool:
+    return not prefix or class_name == prefix or class_name.startswith(prefix + "\\")
+
+
+def _rank(rule: _ComposerRule, importer_dir: Path) -> tuple[int, int, int, int, str, int]:
+    """Sort key of a matching rule: longest prefix, nearest parent ``composer.json``,
+    shallowest, alphabetical, then its order in its file."""
+    directory = rule.composer_dir
+    near = directory == importer_dir or directory in importer_dir.parents
+    return (
+        -len(rule.rule.prefix),
+        0 if near else 1,
+        -len(directory.parts) if near else 0,
+        len(directory.parts),
+        str(directory),
+        rule.position,
+    )
 
 
 @lru_cache(maxsize=64)
@@ -267,6 +324,10 @@ class PhpLanguageAdapter(LanguageAdapter):
                 )
         return ranges
 
+    def __init__(self) -> None:
+        # Composer rules of the last scan: ``(files, file count, roots, rules)``.
+        self._rules_cache: tuple[list[Path], int, tuple[Path, ...], tuple[_ComposerRule, ...]] | None = None
+
     def extract_imports(self, source: str, suffix: str) -> list[ImportReference]:
         """Return the classes the file uses: ``use`` imports, then every class name
         written in the code (types, ``new``, ``extends``, ``implements``, static access,
@@ -287,6 +348,20 @@ class PhpLanguageAdapter(LanguageAdapter):
                     names.append(qualified)
         return [ImportReference(name) for name in dict.fromkeys(names)]
 
+    def _rules(self, source_files: list[Path], source_dirs: list[Path]) -> tuple[_ComposerRule, ...]:
+        roots = tuple(Path(d).expanduser().resolve(strict=False) for d in source_dirs)
+        cached = self._rules_cache
+        if (
+            cached is not None
+            and cached[0] is source_files
+            and cached[1] == len(source_files)
+            and cached[2] == roots
+        ):
+            return cached[3]
+        rules = _composer_rules(list(roots))
+        self._rules_cache = (source_files, len(source_files), roots, rules)
+        return rules
+
     def resolve_import(
         self,
         module: str,
@@ -294,14 +369,17 @@ class PhpLanguageAdapter(LanguageAdapter):
         source_files: list[Path],
         source_dirs: list[Path],
     ) -> Path | None:
-        composer = _nearest_composer_file(importer.expanduser().resolve(strict=False).parent)
-        if composer is None:
-            return None
-        rules = _psr4_rules(composer, composer.stat().st_mtime_ns)
+        importer_dir = importer.expanduser().resolve(strict=False).parent
+        roots = list(source_dirs) or [importer_dir]
         files = source_file_index(source_files)
         class_name = module.strip("\\")
-        for candidate in _candidates(class_name, rules):
-            match = files.get(candidate.resolve(strict=False))
-            if match is not None:
-                return match
+        matching = sorted(
+            (rule for rule in self._rules(source_files, roots) if _matches(class_name, rule.rule.prefix)),
+            key=lambda rule: _rank(rule, importer_dir),
+        )
+        for rule in matching:
+            for candidate in _candidates(class_name, (rule.rule,)):
+                match = files.get(candidate.resolve(strict=False))
+                if match is not None:
+                    return match
         return None
