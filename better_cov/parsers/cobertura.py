@@ -255,14 +255,27 @@ def _method_line(method: ET.Element) -> int | None:
     return lineno if lineno > 0 else None
 
 
+def _is_anonymous(name: str) -> bool:
+    return not name or name.startswith("(anonymous")
+
+
 def _range_for_method(method: ET.Element, func_ranges: list[FunctionRange]) -> int | None:
     """Match an Istanbul method with a source function range.
 
     The match is by name (``discount`` or ``Class.discount``) on a range containing the
-    method's declaration line, else the narrowest range starting at that line.
+    method's declaration line, else the narrowest range starting at that line. An
+    anonymous method (``(anonymous_3)``, a callback) only matches an anonymous range:
+    never the named function written on the same line, which may well have run.
     """
     name = method.get("name", "")
     line = _method_line(method)
+    if _is_anonymous(name):
+        starting = [
+            index
+            for index, item in enumerate(func_ranges)
+            if item.start == line and _is_anonymous(item.name)
+        ]
+        return min(starting, key=lambda i: func_ranges[i].end - func_ranges[i].start) if starting else None
     by_name = [
         index
         for index, function_range in enumerate(func_ranges)
