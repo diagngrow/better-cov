@@ -18,6 +18,7 @@ from better_cov.languages.python import PythonLanguageAdapter
 from better_cov.languages.registry import detect_language_adapter
 from better_cov.models import CoverageReport, FunctionCoverage
 from better_cov.parsers.jacoco import parse_jacoco_report
+from better_cov.parsers.paths import DisplayPaths
 
 _MODULE = "<module>"
 
@@ -386,9 +387,10 @@ def parse_coverage_report(
     xml_dir = path.parent
     tree = ET.parse(path)
     root = tree.getroot()
-    if root.tag == "report":
-        return parse_jacoco_report(root)
     scanned_roots = [Path(item).resolve() for item in source_roots] if source_roots else [xml_dir]
+    namer = DisplayPaths(Path(base_dir) if base_dir is not None else Path.cwd(), scanned_roots)
+    if root.tag == "report":
+        return parse_jacoco_report(root, ReportFileLocator([], scanned_roots), namer)
     report_sources = [
         source.text.strip()
         for source in root.findall(".//sources/source")
@@ -397,7 +399,6 @@ def parse_coverage_report(
     report_roots = [_report_source_root(source, xml_dir) for source in report_sources]
     roots = scanned_roots + report_roots
     locator = ReportFileLocator(report_sources, scanned_roots)
-    namer = _DisplayPaths(Path(base_dir) if base_dir is not None else Path.cwd(), scanned_roots)
 
     results: list[FunctionCoverage] = []
     hits_by_file: dict[str, dict[int, int]] = {}
@@ -450,27 +451,3 @@ def _report_file(
             if candidate.is_file():
                 return candidate.resolve()
     return locator.locate(filename)
-
-
-class _DisplayPaths:
-    """Names located files for the JSON export (decision D-2 of spec #147).
-
-    Relative to ``base`` (the repository: ``PROJECT_DIR`` or the current directory)
-    when the file is below it; else relative to the parent of the source root that
-    holds it; a file outside both keeps its complete path.
-    """
-
-    def __init__(self, base: Path, roots: list[Path]) -> None:
-        self._base = base.expanduser().resolve()
-        self._roots = sorted(
-            (root.expanduser().resolve() for root in roots),
-            key=lambda root: len(root.parts),
-            reverse=True,
-        )
-
-    def name(self, path: Path) -> str:
-        resolved = path.expanduser().resolve()
-        for base in (self._base, *(root.parent for root in self._roots if resolved.is_relative_to(root))):
-            if resolved.is_relative_to(base) and resolved != base:
-                return resolved.relative_to(base).as_posix()
-        return str(path)

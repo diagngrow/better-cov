@@ -4,13 +4,20 @@ Each ``<method>`` becomes one function named ``Class.method`` (nested classes
 ``Outer$Inner`` become ``Outer.Inner``; constructors keep JaCoCo's ``<init>``). Its file
 is the package path joined with the class's ``sourcefilename``, e.g.
 ``com/acme/billing/Pricing.java``. Coverage comes from the method's ``LINE`` counter.
+
+An aggregated report (``jacoco:report-aggregate``) holds one ``<group>`` per module, and
+two modules may hold the same package and file name: a grouped file is named by the
+scanned file of that module (relative to the repository), else ``<group>/<package>/<file>``.
 """
 
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 
+from better_cov.languages.base import ReportFileLocator
 from better_cov.models import CoverageReport, FunctionCoverage
+from better_cov.parsers.paths import DisplayPaths
 
 
 def _line_counts(method: ET.Element) -> tuple[int, int]:
@@ -31,12 +38,45 @@ def _class_name(qualified: str) -> str:
     return qualified.rsplit("/", 1)[-1].replace("$", ".")
 
 
-def _source_file(package_name: str, cls: ET.Element) -> str:
-    """Return the report path of a class's source file."""
+def _source_name(cls: ET.Element) -> str:
+    """Return the name of a class's source file."""
     source = cls.get("sourcefilename")
     if not source:
         source = _class_name(cls.get("name", "<unknown>")).split(".")[0] + ".java"
-    return f"{package_name}/{source}" if package_name else source
+    return source
+
+
+def _packages(element: ET.Element, groups: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], ET.Element]]:
+    """Yield ``(enclosing group names, package)`` in report order, groups nested or not."""
+    for child in element:
+        if child.tag == "package":
+            yield groups, child
+        elif child.tag == "group":
+            yield from _packages(child, (*groups, child.get("name", "")))
+
+
+class _FileNamer:
+    """Report path of a source file, located among the scanned files in a group."""
+
+    def __init__(self, locator: ReportFileLocator | None, display: DisplayPaths | None) -> None:
+        self._locator = locator
+        self._display = display
+        self._names: dict[tuple[tuple[str, ...], str], str] = {}
+
+    def name(self, groups: tuple[str, ...], package_name: str, source: str) -> str:
+        relative = f"{package_name}/{source}" if package_name else source
+        if not groups:
+            return relative
+        key = (groups, relative)
+        if key not in self._names:
+            located = None
+            if self._locator is not None:
+                located = self._locator.locate(relative, module=groups[-1] or None)
+            if located is not None and self._display is not None:
+                self._names[key] = self._display.name(located)
+            else:
+                self._names[key] = "/".join((*(g for g in groups if g), relative))
+        return self._names[key]
 
 
 def parse_jacoco_root(root: ET.Element) -> list[FunctionCoverage]:
@@ -44,26 +84,33 @@ def parse_jacoco_root(root: ET.Element) -> list[FunctionCoverage]:
     return parse_jacoco_report(root).functions
 
 
-def parse_jacoco_report(root: ET.Element) -> CoverageReport:
-    """Per-method coverage and each source file's ``LINE`` counter of a JaCoCo report."""
+def parse_jacoco_report(
+    root: ET.Element,
+    locator: ReportFileLocator | None = None,
+    display: DisplayPaths | None = None,
+) -> CoverageReport:
+    """Per-method coverage and each source file's ``LINE`` counter of a JaCoCo report.
+
+    ``locator`` and ``display`` name the files of a grouped (multi-module) report.
+    """
+    namer = _FileNamer(locator, display)
     file_lines: dict[str, tuple[int, int]] = {}
-    for package in root.iter("package"):
+    for groups, package in _packages(root):
         package_name = package.get("name", "").strip("/")
         for source in package.findall("sourcefile"):
             name = source.get("name")
             if name:
-                path = f"{package_name}/{name}" if package_name else name
-                file_lines[path] = _line_counts(source)
-    return CoverageReport(_methods(root), file_lines)
+                file_lines[namer.name(groups, package_name, name)] = _line_counts(source)
+    return CoverageReport(_methods(root, namer), file_lines)
 
 
-def _methods(root: ET.Element) -> list[FunctionCoverage]:
+def _methods(root: ET.Element, namer: _FileNamer) -> list[FunctionCoverage]:
     """One function per ``<method>``, with its ``LINE`` counter."""
     results: list[FunctionCoverage] = []
-    for package in root.iter("package"):
+    for groups, package in _packages(root):
         package_name = package.get("name", "").strip("/")
         for cls in package.findall("class"):
-            filename = _source_file(package_name, cls)
+            filename = namer.name(groups, package_name, _source_name(cls))
             owner = _class_name(cls.get("name", "<unknown>"))
             for method in cls.findall("method"):
                 covered, total = _line_counts(method)
