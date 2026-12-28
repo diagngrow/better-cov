@@ -1,8 +1,9 @@
 """Parse JaCoCo XML reports (``jacoco.xml``) directly.
 
 Each source method becomes one function named ``Class.method`` (nested classes
-``Outer$Inner`` become ``Outer.Inner``; a unique constructor keeps JaCoCo's ``<init>``;
-overloads are ``Class.method(int, String)``, see ``parsers.method_names``). Lambdas
+``Outer$Inner`` become ``Outer.Inner``; a constructor is named after its class,
+``Cart.Cart``, a static initializer ``Cart.static``; overloads are
+``Class.method(int, String)``, see ``parsers.method_names``). Lambdas
 (``lambda$total$0``) count in their enclosing method. Its file is the package path
 joined with the class's ``sourcefilename`` (``com/acme/billing/Pricing.java``), located
 among the scanned files and named relative to the repository
@@ -112,7 +113,9 @@ def parse_jacoco_report(
             name = source.get("name")
             if name:
                 file_lines[namer.name(groups, package_name, name)] = _line_counts(source)
-    return CoverageReport(_methods(root, namer), file_lines, frozenset(file_lines))
+    functions = _methods(root, namer)
+    file_paths = dict(display.located) if display is not None else {}
+    return CoverageReport(functions, file_lines, frozenset(file_lines), file_paths)
 
 
 def _first_line(method: ET.Element) -> int | None:

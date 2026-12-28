@@ -439,7 +439,9 @@ def parse_coverage_report(
             )
         else:
             functions.append(item)
-    return CoverageReport(functions, file_lines, frozenset(generated) & frozenset(file_lines))
+    return CoverageReport(
+        functions, file_lines, frozenset(generated) & frozenset(file_lines), dict(namer.located)
+    )
 
 
 class _SourcesAfterClasses(Exception):

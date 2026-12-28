@@ -113,6 +113,7 @@ def compute_weighted_coverage(
     untested_core_coverage: float = DEFAULT_UNTESTED_CORE_COVERAGE,
     file_lines: dict[str, tuple[int, int]] | None = None,
     unique_line_files: frozenset[str] | None = None,
+    file_paths: dict[str, str] | None = None,
 ) -> WeightedCoverageResult:
     """Computes the weighted coverage score.
 
@@ -130,6 +131,9 @@ def compute_weighted_coverage(
         unique_line_files: Files whose functions may share lines: when their
             functions count more lines than the file has, the raw coverage counts
             their ``file_lines`` instead of the sum over their functions.
+        file_paths: Complete path of report files named relative to the repository:
+            their importance is looked up with it, so that a short name never takes
+            the score of a longer path it is a suffix of.
 
     Returns:
         WeightedCoverageResult with global score and per-function details.
@@ -162,6 +166,7 @@ def compute_weighted_coverage(
         indicator_score_indexes[ic.indicator.name] = _build_score_index(scores)
 
     total_weight = sum(ic.weight for ic in indicator_configs) or 1.0
+    lookup_paths = file_paths or {}
 
     function_scores: list[FunctionScore] = []
     raw_importances: list[float] = []
@@ -172,7 +177,7 @@ def compute_weighted_coverage(
         for ic in indicator_configs:
             scores = indicator_scores_map[ic.indicator.name]
             score = _lookup_score(
-                fc.file,
+                lookup_paths.get(fc.file, fc.file),
                 scores,
                 fc.function,
                 index=indicator_score_indexes[ic.indicator.name],
@@ -236,7 +241,7 @@ def compute_weighted_coverage(
         coverage_threshold=untested_core_coverage,
         file_lines=file_lines,
         file_importance=lambda path: _composite_file_score(
-            path, indicator_configs, indicator_scores_map, indicator_score_indexes, total_weight
+            lookup_paths.get(path, path), indicator_configs, indicator_scores_map, indicator_score_indexes, total_weight
         ),
     )
 

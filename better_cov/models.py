@@ -30,3 +30,6 @@ class CoverageReport:
     unique_line_files: frozenset[str] = field(default_factory=frozenset)
     """Files whose functions may share lines (a field initializer in two constructors,
     a lambda on its method's line): the raw coverage counts their ``file_lines``."""
+    file_paths: dict[str, str] = field(default_factory=dict)
+    """Complete path of each located file named relative to the repository in the
+    export: importance is looked up with it, not with the short name."""
