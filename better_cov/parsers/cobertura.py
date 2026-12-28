@@ -10,6 +10,7 @@ granularity. A JaCoCo report (root ``<report>``) is read by ``parsers.jacoco``.
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 from fractions import Fraction
 from pathlib import Path
 
@@ -397,41 +398,34 @@ def parse_coverage_report(
         raise FileNotFoundError(f"coverage.xml not found: {path}")
 
     xml_dir = path.parent
-    tree = ET.parse(path)
-    root = tree.getroot()
     scanned_roots = [Path(item).resolve() for item in source_roots] if source_roots else [xml_dir]
     namer = DisplayPaths(Path(base_dir) if base_dir is not None else Path.cwd(), scanned_roots)
-    if root.tag == "report":
+    streamed = _stream_cobertura(path)
+    first = next(streamed)
+    if isinstance(first, ET.Element) and first.tag == "report":
+        streamed.close()
+        root = ET.parse(path).getroot()
         return parse_jacoco_report(root, ReportFileLocator([], scanned_roots), namer)
-    report_sources = [
-        source.text.strip()
-        for source in root.findall(".//sources/source")
-        if source.text and source.text.strip()
-    ]
-    report_roots = [_report_source_root(source, xml_dir) for source in report_sources]
-    roots = scanned_roots + report_roots
-    locator = ReportFileLocator(report_sources, scanned_roots)
-
-    results: list[FunctionCoverage | str] = []
-    generated: dict[str, list[ReportedMethod]] = {}
-    hits_by_file: dict[str, dict[int, int]] = {}
-    for package in root.iter("package"):
-        for cls in package.iter("class"):
-            raw = cls.get("filename", "<unknown>")
-            located = _report_file(raw, language, locator, report_roots + [xml_dir])
-            filename = namer.name(located) if located is not None else raw
-            reported = _coverlet_methods(cls, raw, language)
-            if reported is not None:
-                # Merged per file at the end: generated members live in their own classes.
-                if filename not in generated:
-                    generated[filename] = []
-                    results.append(filename)
-                generated[filename].extend(reported)
+    reader = _ClassReader(language, xml_dir, scanned_roots, namer)
+    try:
+        for item in streamed:
+            if isinstance(item, str):
+                reader.add_source(item)
             else:
-                results.extend(_class_coverage(cls, filename, xml_dir, roots, language, located))
-            file_hits = hits_by_file.setdefault(filename, {})
-            for number, hits in _line_hits_from_element(cls).items():
-                file_hits[number] = max(hits, file_hits.get(number, 0))
+                reader.add_class(item)
+                item.clear()  # Read: free it, the report may be large.
+    except _SourcesAfterClasses:
+        # A ``<sources>`` written after the classes (no known tool does it): read the
+        # whole report at once instead, sources first.
+        root = ET.parse(path).getroot()
+        reader = _ClassReader(language, xml_dir, scanned_roots, namer)
+        for source in root.findall(".//sources/source"):
+            if source.text and source.text.strip():
+                reader.add_source(source.text.strip())
+        for package in root.iter("package"):
+            for cls in package.iter("class"):
+                reader.add_class(cls)
+    results, generated, hits_by_file = reader.results, reader.generated, reader.hits_by_file
     file_lines = {
         filename: (sum(1 for hits in line_hits.values() if hits > 0), len(line_hits))
         for filename, line_hits in hits_by_file.items()
@@ -446,6 +440,82 @@ def parse_coverage_report(
         else:
             functions.append(item)
     return CoverageReport(functions, file_lines, frozenset(generated) & frozenset(file_lines))
+
+
+class _SourcesAfterClasses(Exception):
+    """A ``<source>`` ends after a class was read: classes were named without it."""
+
+
+def _stream_cobertura(path: Path) -> Iterator[ET.Element | str]:
+    """Yield the root element, then the report ``<source>`` texts and the classes of
+    ``<package>`` elements in document order, each class once it is complete.
+
+    Elements are read one at a time instead of building the whole tree: the caller
+    clears each class once read, and packages are cleared here, so memory stays low on
+    large reports.
+    """
+    tags: list[str] = []
+    classes_read = False
+    for event, element in ET.iterparse(path, events=("start", "end")):
+        if event == "start":
+            if not tags:
+                yield element
+            tags.append(element.tag)
+            continue
+        tags.pop()
+        if element.tag == "source" and tags and tags[-1] == "sources":
+            if classes_read:
+                raise _SourcesAfterClasses
+            text = (element.text or "").strip()
+            if text:
+                yield text
+        elif element.tag == "class" and "package" in tags:
+            classes_read = True
+            yield element
+        elif element.tag == "package" and "package" not in tags:
+            element.clear()
+
+
+class _ClassReader:
+    """Coverage of the classes of a Cobertura report, read one class at a time."""
+
+    def __init__(self, language: str, xml_dir: Path, scanned_roots: list[Path], namer: DisplayPaths) -> None:
+        self.language = language
+        self.xml_dir = xml_dir
+        self.scanned_roots = scanned_roots
+        self.namer = namer
+        self.sources: list[str] = []
+        self.results: list[FunctionCoverage | str] = []
+        self.generated: dict[str, list[ReportedMethod]] = {}
+        self.hits_by_file: dict[str, dict[int, int]] = {}
+        self._locator: ReportFileLocator | None = None
+
+    def add_source(self, source: str) -> None:
+        self.sources.append(source)
+        self._locator = None
+
+    def add_class(self, cls: ET.Element) -> None:
+        if self._locator is None:
+            self._report_roots = [_report_source_root(source, self.xml_dir) for source in self.sources]
+            self._roots = self.scanned_roots + self._report_roots
+            self._locator = ReportFileLocator(self.sources, self.scanned_roots)
+        raw = cls.get("filename", "<unknown>")
+        located = _report_file(raw, self.language, self._locator, self._report_roots + [self.xml_dir])
+        filename = self.namer.name(located) if located is not None else raw
+        reported = _coverlet_methods(cls, raw, self.language)
+        if reported is not None:
+            # Merged per file at the end: generated members live in their own classes.
+            if filename not in self.generated:
+                self.generated[filename] = []
+                self.results.append(filename)
+            self.generated[filename].extend(reported)
+        else:
+            self.results.extend(
+                _class_coverage(cls, filename, self.xml_dir, self._roots, self.language, located)
+            )
+        file_hits = self.hits_by_file.setdefault(filename, {})
+        for number, hits in _line_hits_from_element(cls).items():
+            file_hits[number] = max(hits, file_hits.get(number, 0))
 
 
 def _coverlet_methods(cls: ET.Element, filename: str, language: str) -> list[ReportedMethod] | None:
