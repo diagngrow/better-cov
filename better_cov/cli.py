@@ -127,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--untested-core-percentile",
-        type=float,
+        type=_unit_interval,
         default=DEFAULT_UNTESTED_CORE_PERCENTILE,
         metavar="FLOAT",
         help=(
@@ -137,7 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--untested-core-coverage",
-        type=float,
+        type=_unit_interval,
         default=DEFAULT_UNTESTED_CORE_COVERAGE,
         metavar="FLOAT",
         help=(
@@ -156,6 +156,17 @@ def _positive_int(value: str) -> int:
         raise argparse.ArgumentTypeError(f"invalid integer: {value!r}") from None
     if number < 1:
         raise argparse.ArgumentTypeError(f"must be at least 1, got {number}")
+    return number
+
+
+def _unit_interval(value: str) -> float:
+    """Parse a share between 0 and 1, bounds included (``nan`` and ``inf`` refused)."""
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number: {value!r}") from None
+    if not 0.0 <= number <= 1.0:
+        raise argparse.ArgumentTypeError(f"must be between 0 and 1, got {value}")
     return number
 
 

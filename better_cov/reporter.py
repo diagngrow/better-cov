@@ -282,7 +282,10 @@ def export_json(result: WeightedCoverageResult, output_path: str | Path) -> None
     {
         "generated_at": "<ISO timestamp>",
         "score": { "weighted_pct": ..., "raw_pct": ... },
-        "config": { "source_dirs": [...], "indicators": [...] },
+        "config": {
+            "source_dirs": [...], "indicators": [...], "total_functions": ...,
+            "untested_core_percentile": ..., "untested_core_coverage": ...
+        },
         "functions": [
             {
                 "file": ..., "function": ..., "line_rate": ...,
@@ -314,6 +317,8 @@ def export_json(result: WeightedCoverageResult, output_path: str | Path) -> None
             "source_dirs": result.source_dirs,
             "indicators": result.indicators,
             "total_functions": result.total_functions,
+            "untested_core_percentile": result.untested_core_percentile,
+            "untested_core_coverage": result.untested_core_coverage,
         },
         "functions": [
             {
