@@ -1,0 +1,52 @@
+"""Scanning the tags of Vue components: comments in attribute values, unfinished
+files (review of PR #9)."""
+
+from __future__ import annotations
+
+import pytest
+
+from better_cov.languages.vue import extract_scripts
+
+
+def test_a_comment_marker_inside_an_attribute_value_is_not_a_comment() -> None:
+    """``<!--`` inside a quoted attribute value must not hide the following script."""
+    source = (
+        "<template>\n"
+        '  <div title="before <!-- after">{{ value }}</div>\n'
+        "</template>\n"
+        '<script setup lang="ts">\n'
+        "function run(): number {\n"
+        "  return 1\n"
+        "}\n"
+        "</script>\n"
+    )
+
+    scripts = extract_scripts(source)
+
+    assert [script.lang for script in scripts] == ["ts"]
+    assert scripts[0].source.splitlines()[4] == "function run(): number {"
+
+
+def test_an_unfinished_tag_at_the_end_gives_no_script() -> None:
+    """An incomplete ``.vue`` file ending with ``<`` and many letters has no script
+    (the scan stays linear: no duration is asserted, spec #147 D-7)."""
+    source = "<template><div></div></template>\n<" + "a" * 20000
+
+    scripts = extract_scripts(source)
+
+    assert scripts == []
+
+
+@pytest.mark.parametrize(
+    ("unit", "langs"), [("<a", []), ("<script", []), ("<script>", ["js"])]
+)
+def test_many_unfinished_tags_give_at_most_one_script(unit, langs) -> None:
+    """Thousands of ``<`` without ``>`` give no script; unclosed scripts give one block
+    running to the end of the file (the scan stays linear: no duration is asserted,
+    spec #147 D-7)."""
+    source = unit * 8000
+
+    scripts = extract_scripts(source)
+
+    assert [script.lang for script in scripts] == langs
+

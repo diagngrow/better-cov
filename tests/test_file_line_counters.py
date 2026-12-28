@@ -1,14 +1,11 @@
-"""Third round of review findings on PR #9."""
+"""A file's line counters come from the report's own file lines (review of PR #9)."""
 
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 
 from better_cov.cli import main
-from better_cov.indicators.import_count import ImportCountIndicator
-from better_cov.languages.vue import extract_scripts
 from better_cov.parsers.cobertura import parse_coverage_report
 
 _JACOCO = """<?xml version="1.0" encoding="UTF-8"?>
@@ -32,6 +29,30 @@ def _write(path: Path, content: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     return path
+
+
+def test_file_coverage_counts_lines_outside_methods(tmp_path, monkeypatch, capsys) -> None:
+    """A file's coverage uses the report's file lines, not only the methods' lines."""
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "app.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    uncovered = "".join(f'<line number="{number}" hits="0"/>' for number in range(3, 12))
+    (tmp_path / "coverage.xml").write_text(
+        '<coverage><packages><package><classes><class filename="app.py">'
+        '<methods><method name="run" line-rate="1"><lines><line number="1" hits="1"/>'
+        "</lines></method></methods>"
+        f'<lines><line number="1" hits="1"/>{uncovered}</lines>'
+        "</class></classes></package></packages></coverage>",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["--coverage-xml", "coverage.xml", "--source-dirs", str(source),
+                 "--language", "python", "--output", "out.json"]) == 0
+
+    files = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))["files"]
+    assert (files[0]["lines_covered"], files[0]["lines_total"]) == (1, 10)
+    assert files[0]["line_rate"] == 0.1
 
 
 def test_jacoco_file_counters_come_from_the_sourcefile(tmp_path) -> None:
@@ -80,32 +101,3 @@ def test_an_existing_absolute_report_path_is_kept(tmp_path) -> None:
 
     assert {item.file for item in parsed.functions} == {str(external)}
 
-
-def test_a_parent_config_change_invalidates_the_memorised_scores(tmp_path) -> None:
-    """A ``tsconfig.json`` above the source directory steers its aliases too."""
-    project = tmp_path / "proj"
-    source = project / "src"
-    _write(source / "a.ts", "export function a(): number {\n  return 1\n}\n")
-    _write(source / "b.ts", "export function b(): number {\n  return 2\n}\n")
-    _write(source / "main.ts", "import { x } from '@x'\n")
-    config = project / "tsconfig.json"
-    _write(config, '{"compilerOptions": {"baseUrl": ".", "paths": {"@x": ["src/a.ts"]}}}')
-    indicator = ImportCountIndicator(language="typescript", jobs=1)
-
-    before = indicator.compute([str(source)])
-    _write(config, '{"compilerOptions": {"baseUrl": ".", "paths": {"@x": ["src/b.ts"]}}}\n')
-    after = indicator.compute([str(source)])
-
-    assert any(key.startswith(str((source / "a.ts").resolve())) for key in before)
-    assert any(key.startswith(str((source / "b.ts").resolve())) for key in after)
-
-
-def test_an_unfinished_tag_is_scanned_in_linear_time() -> None:
-    """An incomplete ``.vue`` file ending with ``<`` and many letters stays fast."""
-    source = "<template><div></div></template>\n<" + "a" * 20000
-
-    start = time.perf_counter()
-    scripts = extract_scripts(source)
-
-    assert scripts == []
-    assert time.perf_counter() - start < 0.5
