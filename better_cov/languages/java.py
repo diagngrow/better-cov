@@ -273,12 +273,18 @@ def _nearest(candidates: tuple[Path, ...], importer: Path) -> Path:
 _POM = "pom.xml"
 _GRADLE_BUILDS = ("build.gradle", "build.gradle.kts")
 _GRADLE_SETTINGS = ("settings.gradle", "settings.gradle.kts")
-_GRADLE_COMMENT = re.compile(r"/\*.*?\*/|(?<![:'\"])//[^\n]*", re.DOTALL)
+#: A string (kept: a glob such as ``'**/*.txt'`` is not a comment) or a comment (removed).
+_GRADLE_TOKEN = re.compile(
+    r'"""[\s\S]*?(?:"""|\Z)'
+    r'|"(?:\\.|[^"\\\n])*"'
+    r"|'(?:\\.|[^'\\\n])*'"
+    r"|/\*[\s\S]*?(?:\*/|\Z)|//[^\n]*"
+)
 _GRADLE_STRING = re.compile(r"""['"]([^'"\n]+)['"]""")
 _GRADLE_INCLUDE = re.compile(r"""\binclude\s*\(?((?:\s*['"][^'"\n]+['"]\s*,?)+)""")
 _GRADLE_PROJECT_DIR = re.compile(
     r"""\bproject\s*\(\s*['"]([^'"\n]+)['"]\s*\)\s*\.\s*projectDir\s*=\s*"""
-    r"""(?:file|new\s+File)\s*\(\s*(?:(?:settingsDir|rootDir)\s*,\s*)?['"]([^'"\n]+)['"]"""
+    r"""(?:file|(?:new\s+)?File)\s*\(\s*(?:(?:settingsDir|rootDir)\s*,\s*)?['"]([^'"\n]+)['"]"""
 )
 _GRADLE_PROJECT_DEPENDENCY = re.compile(r"""\bproject\s*\(\s*(?:path\s*[:=]\s*)?['"]([^'"\n]*)['"]""")
 _GRADLE_ACCESSOR = re.compile(r"\bprojects((?:\.[A-Za-z_]\w*)+)")
@@ -376,7 +382,13 @@ def _gradle_source(path: Path) -> str | None:
         source = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    return _GRADLE_COMMENT.sub("", source)
+    return _GRADLE_TOKEN.sub(_keep_strings, source)
+
+
+def _keep_strings(token: re.Match[str]) -> str:
+    """Keep a string token; replace a comment by its line breaks."""
+    text = token.group()
+    return text if text[0] in "'\"" else "\n" * text.count("\n")
 
 
 def _absolute_project_path(path: str, current: str = ":") -> str:
