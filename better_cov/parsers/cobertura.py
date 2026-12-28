@@ -22,6 +22,7 @@ from better_cov.parsers.jacoco import parse_jacoco_report
 from better_cov.parsers.method_names import (
     CSHARP_CONSTRUCTORS,
     ReportedMethod,
+    csharp_detailed_parameters,
     csharp_parameters,
     csharp_qualified_owner,
     csharp_source_method,
@@ -547,6 +548,7 @@ def _coverlet_methods(cls: ET.Element, filename: str, language: str) -> list[Rep
                 owner=owner,
                 name=name,
                 parameters=csharp_parameters(method.get("signature")),
+                detailed_parameters=csharp_detailed_parameters(method.get("signature")),
                 generated=is_generated,
                 first_line=_method_line(method),
                 line_rate=line_rate,

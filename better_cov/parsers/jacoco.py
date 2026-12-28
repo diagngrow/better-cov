@@ -178,6 +178,7 @@ def _methods(root: ET.Element, namer: _FileNamer) -> list[FunctionCoverage]:
                         owner=owner,
                         name=name,
                         parameters=java_parameters(method.get("desc")),
+                        detailed_parameters=(java_parameters(method.get("desc"), qualified=True),),
                         generated=generated,
                         first_line=_first_line(method),
                         line_rate=covered / total if total else 0.0,

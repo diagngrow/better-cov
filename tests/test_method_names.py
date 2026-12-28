@@ -12,6 +12,7 @@ from better_cov.parsers.method_names import (
     CSHARP_CONSTRUCTORS,
     JAVA_CONSTRUCTORS,
     ReportedMethod,
+    csharp_detailed_parameters,
     csharp_parameters,
     csharp_source_method,
     java_parameters,
@@ -274,3 +275,100 @@ def test_lines_of_a_part_without_line_hits_still_add_up() -> None:
     )
 
     assert [(f.lines_covered, f.lines_total) for f in functions] == [(2, 3)]
+
+
+def _csharp(name: str, signature: str, covered: int, line: int) -> ReportedMethod:
+    return ReportedMethod(
+        "Box", name, csharp_parameters(signature), False, line, float(covered), covered, 1,
+        detailed_parameters=csharp_detailed_parameters(signature),
+    )
+
+
+def _java(name: str, descriptor: str, covered: int, line: int) -> ReportedMethod:
+    return ReportedMethod(
+        "Box", name, java_parameters(descriptor), False, line, float(covered), covered, 1,
+        detailed_parameters=(java_parameters(descriptor, qualified=True),),
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        (
+            "(System.Collections.Generic.List`1<System.Int32>)",
+            "(System.Collections.Generic.List`1<System.String>)",
+            ["Box.F(List<int>)", "Box.F(List<string>)"],
+        ),
+        ("(System.Int32)", "(System.Int32&)", ["Box.F(int)", "Box.F(ref int)"]),
+        ("(Acme.A.Item)", "(Acme.B.Item)", ["Box.F(Acme.A.Item)", "Box.F(Acme.B.Item)"]),
+    ],
+)
+def test_csharp_overloads_with_the_same_simple_types_stay_two_functions(first, second, expected) -> None:
+    """AC-10: ``F(List<int>)`` covered and ``F(List<string>)`` not covered are two
+    functions, named with the fuller types that tell them apart."""
+    functions = merge_methods(
+        "Box.cs",
+        [_csharp("F", first, 1, 1), _csharp("F", second, 0, 5)],
+        qualified=False,
+        constructors=CSHARP_CONSTRUCTORS,
+    )
+
+    assert [(f.function, f.lines_covered) for f in functions] == list(zip(expected, (1, 0)))
+
+
+def test_java_overloads_of_two_classes_with_one_simple_name_stay_two_functions() -> None:
+    """AC-10: ``f(java.util.Date)`` and ``f(java.sql.Date)`` keep their package."""
+    functions = merge_methods(
+        "Box.java",
+        [_java("f", "(Ljava/util/Date;)V", 1, 1), _java("f", "(Ljava/sql/Date;)V", 0, 5)],
+        qualified=True,
+        constructors=JAVA_CONSTRUCTORS,
+    )
+
+    assert [(f.function, f.lines_covered) for f in functions] == [
+        ("Box.f(java.util.Date)", 1),
+        ("Box.f(java.sql.Date)", 0),
+    ]
+
+
+def test_overloads_keep_simple_types_when_they_are_enough() -> None:
+    """Fuller types are used only when the simple ones clash."""
+    functions = merge_methods(
+        "Box.cs",
+        [
+            _csharp("F", "(System.Collections.Generic.List`1<System.Int32>)", 1, 1),
+            _csharp("F", "(System.Int32)", 1, 5),
+        ],
+        qualified=False,
+        constructors=CSHARP_CONSTRUCTORS,
+    )
+
+    assert [f.function for f in functions] == ["Box.F(List)", "Box.F(int)"]
+
+
+@pytest.mark.parametrize("method", ["lambda$null$0", "lambda$0", "lambda$12"])
+def test_jacoco_lambdas_without_enclosing_name_are_flagged(method) -> None:
+    """javac 8 nested lambdas and ecj lambdas do not name their enclosing method."""
+    assert java_source_method(method) == ("", True)
+
+
+@pytest.mark.parametrize("method", ["lambda$null$0", "lambda$0"])
+def test_jacoco_lambda_without_enclosing_name_joins_the_method_before_it(method) -> None:
+    """AC-10: a ``lambda$null$0`` (javac 8) or ``lambda$0`` (ecj) at line 25 counts in
+    ``total`` (line 20), not as a function of its own."""
+    name, generated = java_source_method(method)
+    functions = merge_methods(
+        "Cart.java",
+        [
+            ReportedMethod("Cart", "add", (), False, 10, 1.0, 1, 1),
+            ReportedMethod("Cart", "total", (), False, 20, 1.0, 1, 1),
+            ReportedMethod("Cart", name, (), generated, 25, 0.0, 0, 1),
+        ],
+        qualified=True,
+        constructors=JAVA_CONSTRUCTORS,
+    )
+
+    assert [(f.function, f.lines_total) for f in functions] == [
+        ("Cart.add", 1),
+        ("Cart.total", 2),
+    ]

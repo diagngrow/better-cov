@@ -176,7 +176,11 @@ class ReportFileLocator:
         self._source_roots = list(source_roots)
         self._base = (base if base is not None else Path.cwd()).expanduser().resolve()
         roots = [str(root.expanduser().resolve()) for root in self._source_roots]
-        self._anchor = Path(os.path.commonpath(roots)) if roots else None
+        try:
+            self._anchor = Path(os.path.commonpath(roots)) if roots else None
+        except ValueError:
+            # Roots on different drives (Windows) have no common path.
+            self._anchor = None
         self._index: dict[str, tuple[Path, ...]] | None = None
         self._modules: dict[Path, bool] = {}
 

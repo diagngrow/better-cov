@@ -3,12 +3,17 @@
 Compilers write methods that do not exist in the source code: the ``MoveNext`` of an
 ``async`` or iterator method's state machine (``<ComputeAsync>d__2``), lambdas
 (``<Run>b__1_0``, ``lambda$total$0``), local functions (``<Run>g__Priced|4_1``). Each one
-is attached to the source method it comes from, and their lines are merged.
+is attached to the source method it comes from, and their lines are merged. A member
+whose name does not tell its enclosing method (``lambda$null$0`` of javac 8 for a lambda
+nested in a lambda, ``lambda$0`` of ecj) is attached by line to the last source method
+of its class starting before it.
 
 A method keeps its report name when it is unique in its class (``compute`` in C#,
 ``Pricing.compute`` in Java; ``Pricing.compute`` in C# too when another class of the
 file has a ``compute``); overloads are shown ``Class.method(TypeA, TypeB)`` with
-the simple types of their signature. Constructors are named after their class in both
+the simple types of their signature, or fuller ones (generic arguments, ``ref``, the
+namespace or package) when two overloads would otherwise read the same: overloads are
+told apart by their full signature, never by the shortened types. Constructors are named after their class in both
 languages (``Cart.Cart``, ``Cart.Cart(int)``), static initializers ``Cart.static``
 (``static`` is a keyword: no method has that name). Line numbers are never part of a
 name: they change with every edit.
@@ -27,7 +32,11 @@ _STATIC_INITIALIZERS = {".cctor", "<clinit>"}
 _STATIC_NAME = "static"
 #: ``<Name>`` written by the C# compiler around the source method of a generated member.
 _CS_SOURCE = re.compile(r"<([^<>]+)>")
-_JAVA_LAMBDA = re.compile(r"^lambda\$(?P<method>[^$]+)\$\d+$")
+_JAVA_LAMBDA = re.compile(r"^lambda\$(?:(?P<method>[^$]+)\$)?\d+$")
+#: Enclosing names that do not name a source method (javac 8 nested lambdas).
+_JAVA_UNKNOWN_ENCLOSING = {None, "null"}
+#: Name shown for a generated member attached to no source method.
+_UNKNOWN_NAME = "lambda"
 _JAVA_LAMBDA_OWNERS = {"new": "<init>", "static": "<clinit>"}
 _CS_KEYWORDS = {
     "Boolean": "bool",
@@ -67,7 +76,8 @@ class ReportedMethod:
     owner: str
     """Displayed class name: ``Pricing``, ``Outer.Inner``."""
     name: str
-    """Name in the report, or of the source method for a generated member."""
+    """Name in the report, or of the source method for a generated member; empty when
+    the generated member's name does not tell its source method."""
     parameters: tuple[str, ...]
     """Simple parameter types (``int``, ``String``)."""
     generated: bool
@@ -80,6 +90,19 @@ class ReportedMethod:
     qualified_owner: str = ""
     """Full class name, namespace included (``Acme.A.Job``), when ``owner`` may not
     tell two classes of a file apart (C#); empty: ``owner`` is enough."""
+    detailed_parameters: tuple[tuple[str, ...], ...] = ()
+    """Finer forms of the parameter types, coarse to fine; the last one is the full
+    signature (``(List<int>)``, then ``(System.Collections.Generic.List<System.Int32>)``)."""
+
+    @property
+    def parameter_forms(self) -> tuple[tuple[str, ...], ...]:
+        """Every form of the parameter types, from the simple one to the full one."""
+        return (self.parameters, *self.detailed_parameters)
+
+    @property
+    def signature(self) -> tuple[str, ...]:
+        """The full parameter types: what tells two overloads apart."""
+        return self.parameter_forms[-1]
 
     @property
     def key(self) -> str:
@@ -117,18 +140,57 @@ def _csharp_type(name: str) -> str:
     return _CS_KEYWORDS.get(simple, simple) + suffix
 
 
-def csharp_parameters(signature: str | None) -> tuple[str, ...]:
-    """Simple parameter types of a coverlet ``signature`` (``(System.Int32,System.String)``)."""
+def _csharp_full_type(name: str, *, qualified: bool) -> str:
+    """``System.Int32&`` → ``ref int``; ``System.Collections.Generic.List`1<System.Int32>``
+    → ``List<int>`` (``qualified``: the namespaces are kept, ``System.Int32`` included)."""
+    name = name.strip()
+    prefix = ""
+    if name.endswith("&"):
+        prefix, name = "ref ", name[:-1]
+    suffix = ""
+    while name.endswith("[]"):
+        suffix += "[]"
+        name = name[:-2]
+    arguments = ""
+    if "<" in name and name.endswith(">"):
+        base, inner = name.split("<", 1)
+        parts = _split_top_level(inner[:-1])
+        arguments = "<" + ", ".join(_csharp_full_type(part, qualified=qualified) for part in parts) + ">"
+        name = base
+    name = name.split("`", 1)[0].replace("/", ".")
+    if not qualified:
+        simple = name.rsplit(".", 1)[-1]
+        name = _CS_KEYWORDS.get(simple, simple)
+    return prefix + name + arguments + suffix
+
+
+def _csharp_signature_parts(signature: str | None) -> list[str]:
     if not signature:
-        return ()
+        return []
     inner = signature.strip()
     if inner.startswith("(") and inner.endswith(")"):
         inner = inner[1:-1]
-    return tuple(_csharp_type(part) for part in _split_top_level(inner) if part)
+    return [part for part in _split_top_level(inner) if part]
 
 
-def java_parameters(descriptor: str | None) -> tuple[str, ...]:
-    """Simple parameter types of a JVM method descriptor (``(ILjava/lang/String;)V``)."""
+def csharp_parameters(signature: str | None) -> tuple[str, ...]:
+    """Simple parameter types of a coverlet ``signature`` (``(System.Int32,System.String)``)."""
+    return tuple(_csharp_type(part) for part in _csharp_signature_parts(signature))
+
+
+def csharp_detailed_parameters(signature: str | None) -> tuple[tuple[str, ...], ...]:
+    """Finer forms of a coverlet ``signature``: generic arguments and ``ref`` with simple
+    names, then the same with namespaces (the full signature)."""
+    parts = _csharp_signature_parts(signature)
+    return (
+        tuple(_csharp_full_type(part, qualified=False) for part in parts),
+        tuple(_csharp_full_type(part, qualified=True) for part in parts),
+    )
+
+
+def java_parameters(descriptor: str | None, *, qualified: bool = False) -> tuple[str, ...]:
+    """Simple parameter types of a JVM method descriptor (``(ILjava/lang/String;)V``);
+    ``qualified``: classes keep their package (``java.lang.String``)."""
     if not descriptor or not descriptor.startswith("("):
         return ()
     body = descriptor[1 : descriptor.find(")")] if ")" in descriptor else descriptor[1:]
@@ -145,7 +207,10 @@ def java_parameters(descriptor: str | None) -> tuple[str, ...]:
         if code == "L":
             end = body.find(";", position)
             end = len(body) if end < 0 else end
-            simple = body[position + 1 : end].rsplit("/", 1)[-1].replace("$", ".")
+            internal = body[position + 1 : end]
+            if not qualified:
+                internal = internal.rsplit("/", 1)[-1]
+            simple = internal.replace("/", ".").replace("$", ".")
             position = end + 1
         else:
             simple = _JVM_PRIMITIVES.get(code, code)
@@ -188,11 +253,17 @@ def csharp_qualified_owner(class_name: str) -> str:
 
 
 def java_source_method(method: str) -> tuple[str, bool]:
-    """Return ``(source method, generated)``: ``lambda$total$0`` → ``("total", True)``."""
+    """Return ``(source method, generated)``: ``lambda$total$0`` → ``("total", True)``.
+
+    ``lambda$null$0`` (javac 8, lambda nested in a lambda) and ``lambda$0`` (ecj) do not
+    name their enclosing method: ``("", True)``, attached by line in ``merge_methods``.
+    """
     found = _JAVA_LAMBDA.match(method)
     if found is None:
         return method, False
     enclosing = found.group("method")
+    if enclosing in _JAVA_UNKNOWN_ENCLOSING:
+        return "", True
     return _JAVA_LAMBDA_OWNERS.get(enclosing, enclosing), True
 
 
@@ -210,6 +281,22 @@ def _attach(member: ReportedMethod, sources: list[ReportedMethod]) -> ReportedMe
     if before:
         return max(before, key=lambda source: source.first_line or 0)
     return sources[0]
+
+
+def _overload_parameters(
+    head: ReportedMethod, overloads: list[ReportedMethod]
+) -> tuple[str, ...]:
+    """The coarsest form of ``head``'s parameter types that no other overload shares:
+    ``(List)`` alone, ``(List<int>)`` next to a ``(List<string>)``."""
+    signatures = {m.signature for m in overloads}
+    for level in range(len(head.parameter_forms)):
+        forms = {
+            m.parameter_forms[min(level, len(m.parameter_forms) - 1)]
+            for m in {m.signature: m for m in overloads}.values()
+        }
+        if len(forms) == len(signatures):
+            return head.parameter_forms[level]
+    return head.signature
 
 
 def _merged_coverage(members: list[ReportedMethod]) -> tuple[float, int, int]:
@@ -245,16 +332,26 @@ def merge_methods(
     ``method`` (coverlet). Functions come in the order of their first report method.
     """
     sources: dict[tuple[str, str], list[ReportedMethod]] = {}
+    by_class: dict[str, list[ReportedMethod]] = {}
     for method in methods:
         if not method.generated:
             sources.setdefault((method.key, method.name), []).append(method)
+            by_class.setdefault(method.key, []).append(method)
 
     members: dict[int, list[ReportedMethod]] = {}
     heads: list[ReportedMethod] = []
     for method in methods:
         head = method
         if method.generated:
-            head = _attach(method, sources.get((method.key, method.name), [])) or method
+            # A member whose name does not tell its source method (``lambda$null$0``)
+            # belongs to the last method of its class starting before it. A named one
+            # without a source method (an ``async`` method coverlet lists only through
+            # its state machine) stays a function of that name.
+            if method.name:
+                candidates = sources.get((method.key, method.name), [])
+            else:
+                candidates = by_class.get(method.key, [])
+            head = _attach(method, candidates) or method
         if id(head) not in members:
             members[id(head)] = []
             heads.append(head)
@@ -272,17 +369,17 @@ def merge_methods(
 
     named: dict[str, list[ReportedMethod]] = {}
     for head in heads:
-        overloads = {m.parameters for m in sources.get((head.key, head.name), [])}
+        overloads = sources.get((head.key, head.name), [])
         owner = head.key if len(keys_by_owner[head.owner]) > 1 else head.owner
         if head.name in constructors:
             display, always_qualified = head.owner.rsplit(".", 1)[-1], True
         elif head.name in _STATIC_INITIALIZERS:
             display, always_qualified = _STATIC_NAME, True
         else:
-            display = head.name
+            display = head.name or _UNKNOWN_NAME
             always_qualified = qualified or len(owners_by_name[head.name]) > 1
-        if len(overloads) > 1:
-            name = f"{owner}.{display}({', '.join(head.parameters)})"
+        if len({m.signature for m in overloads}) > 1:
+            name = f"{owner}.{display}({', '.join(_overload_parameters(head, overloads))})"
         else:
             name = f"{owner}.{display}" if always_qualified else display
         named.setdefault(name, []).extend(members[id(head)])

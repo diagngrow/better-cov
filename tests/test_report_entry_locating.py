@@ -115,3 +115,19 @@ def test_a_group_named_after_the_artifact_id_keeps_the_importance(tmp_path, monk
     assert files[name]["untested_core"] is True
     functions = [item for item in data["functions"] if item["file"] == name]
     assert functions and functions[0]["indicator_scores"]["import_count"] > 0.0
+
+
+def test_source_roots_without_common_path_do_not_crash(tmp_path, monkeypatch) -> None:
+    """On Windows, roots on two drives (``C:\\repo\\src``, ``D:\\shared\\src``) have no
+    common path: the locator still works, without that anchor."""
+    from better_cov.languages import base
+
+    def no_common_path(paths):
+        raise ValueError("Paths don't have the same drive")
+
+    monkeypatch.setattr(base.os.path, "commonpath", no_common_path)
+    source = _write(tmp_path / "src" / "Acme" / "Pricing.cs")
+
+    locator = ReportFileLocator([], [tmp_path / "src", tmp_path / "other"], base=tmp_path)
+
+    assert locator.locate("Acme/Pricing.cs") == source.resolve()
