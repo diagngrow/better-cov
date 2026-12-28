@@ -106,13 +106,14 @@ def find_report(root: Path) -> Path | None:
     return next((root / name for name in _REPORTS if (root / name).is_file()), None)
 
 
-def measure_once(command: list[str]) -> Measure:
-    """Run ``command`` in a fresh measuring process and return its own measures."""
+def measure_once(command: list[str], cwd: Path) -> Measure:
+    """Run ``command`` from ``cwd`` in a fresh measuring process and return its measures."""
     probe = subprocess.run(
-        [sys.executable, __file__, "--measure", "--", *command],
+        [sys.executable, str(Path(__file__).resolve()), "--measure", "--", *command],
         capture_output=True,
         text=True,
         check=False,
+        cwd=cwd,
     )
     if probe.returncode != 0:
         raise RuntimeError(f"command failed: {shlex.join(command)}\n{probe.stderr[-2000:]}")
@@ -129,7 +130,7 @@ def _measure_child(command: list[str]) -> int:
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     # ru_maxrss is in bytes on macOS, in kilobytes on Linux.
     divisor = 1024 * 1024 if sys.platform == "darwin" else 1024
-    if completed.returncode not in (0, 1):
+    if completed.returncode != 0:
         sys.stderr.write(completed.stderr.decode("utf-8", errors="replace"))
         return completed.returncode
     print(json.dumps({"wall": wall, "user": usage.ru_utime, "rss_mb": usage.ru_maxrss / divisor}))
@@ -173,7 +174,8 @@ def main(argv: list[str] | None = None) -> int:
             report = find_report(root) or minimal_report(
                 root, files, Path(scratch) / f"report-{index}.xml"
             )
-            output = Path(scratch) / "out.json"
+            # better-cov only writes its output below the current directory.
+            output = Path("out.json")
             for label, command in variants:
                 full = [
                     *command,
@@ -191,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
                 for _ in range(args.repeat):
                     if "cold" in label and args.cache_dir is not None:
                         subprocess.run(["rm", "-rf", str(args.cache_dir)], check=False)
-                    measures.append(measure_once(full))
+                    measures.append(measure_once(full, Path(scratch)))
                 print(
                     f"| {describe(files)} | {label} "
                     f"| {statistics.median(m.wall for m in measures):.2f} "
