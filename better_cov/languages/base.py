@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import os
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import TypeVar
+
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -34,21 +38,73 @@ class ImportReference:
 
 @dataclass(frozen=True)
 class FileAnalysis:
-    """Imports extracted once from one source file.
+    """Imports, function ranges and exports extracted once from one source file.
 
     ``readable`` is false when the file could not be read; such a file imports nothing.
+    ``functions`` and ``exports`` are ``None`` when they were not extracted.
     """
 
     imports: tuple[ImportReference, ...] = ()
     readable: bool = True
+    functions: tuple[FunctionRange, ...] | None = None
+    exports: tuple[tuple[str, str], ...] | None = None
 
 
-@lru_cache(maxsize=32)
-def _cached_source_file_index(
-    source_files: tuple[Path, ...],
+_Signature = tuple[int, int]
+#: Analyses of the files of the last scans, by real path, adapter and suffix, with the
+#: file's ``(mtime, size)``: the coverage report reuses them instead of reading and
+#: parsing the files again.
+_KNOWN_ANALYSES: dict[tuple[Path, str, str], tuple[_Signature, FileAnalysis]] = {}
+
+
+def _file_signature(path: Path) -> _Signature | None:
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    return status.st_mtime_ns, status.st_size
+
+
+def remember_analysis(path: Path, adapter: str, analysis: FileAnalysis) -> None:
+    """Keep the analysis of a scanned file for the coverage report of the same run."""
+    signature = _file_signature(path)
+    if signature is not None and analysis.readable:
+        key = (Path(os.path.realpath(path)), adapter, path.suffix.lower())
+        _KNOWN_ANALYSES[key] = (signature, analysis)
+
+
+def known_analysis(path: Path, adapter: str) -> FileAnalysis | None:
+    """The analysis kept for ``path`` by ``adapter``, if the file has not changed since."""
+    key = (Path(os.path.realpath(path)), adapter, path.suffix.lower())
+    entry = _KNOWN_ANALYSES.get(key)
+    if entry is None or entry[0] != _file_signature(path):
+        return None
+    return entry[1]
+
+
+class ScannedFiles(list):  # type: ignore[type-arg]
+    """The source files of one scan, with the indexes derived from them.
+
+    Resolutions query indexes of the scanned files thousands of times: they are built
+    once per scan and kept on the list, instead of hashing the whole file list on every
+    query. The list must not be modified once indexes are derived from it.
+    """
+
+    def __init__(self, files: Iterable[Path] = ()) -> None:
+        super().__init__(files)
+        self._derived: dict[object, object] = {}
+
+    def derived(self, key: object, build: Callable[[], _T]) -> _T:
+        """Return the index stored under ``key``, built by ``build`` on first use."""
+        if key not in self._derived:
+            self._derived[key] = build()
+        return self._derived[key]  # type: ignore[return-value]
+
+
+def _build_source_file_index(
+    source_files: Iterable[Path],
     ignored_dirs: frozenset[str],
 ) -> dict[Path, Path]:
-    """Build a normalized source-file index for a stable path collection."""
     files: dict[Path, Path] = {}
     for source in source_files:
         normalized = source.expanduser().resolve(strict=False)
@@ -57,11 +113,25 @@ def _cached_source_file_index(
     return files
 
 
+@lru_cache(maxsize=32)
+def _cached_source_file_index(
+    source_files: tuple[Path, ...],
+    ignored_dirs: frozenset[str],
+) -> dict[Path, Path]:
+    """Build a normalized source-file index for a stable path collection."""
+    return _build_source_file_index(source_files, ignored_dirs)
+
+
 def source_file_index(
     source_files: list[Path],
     ignored_dirs: frozenset[str] = frozenset(),
 ) -> dict[Path, Path]:
     """Reuse normalized source paths across repeated import resolutions."""
+    if isinstance(source_files, ScannedFiles):
+        return source_files.derived(
+            ("source_file_index", ignored_dirs),
+            lambda: _build_source_file_index(source_files, ignored_dirs),
+        )
     return _cached_source_file_index(tuple(source_files), ignored_dirs)
 
 

@@ -1,6 +1,7 @@
 """On-disk reuse of per-file source analyses between runs.
 
-Each entry stores the imports extracted from one file. Its key hashes
+Each entry stores the imports, function ranges and exports extracted from one file:
+a file whose analysis is reused is not read again. Its key hashes
 the file text, the adapters that analysed it, the file suffix and the better-cov
 version, so a modified file, a different language selection or a new release never
 reuses a stale analysis. A missing or unreadable entry is simply recomputed.
@@ -15,9 +16,9 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from better_cov.languages.base import FileAnalysis, ImportReference
+from better_cov.languages.base import FileAnalysis, FunctionRange, ImportReference
 
-_FORMAT = 2
+_FORMAT = 3
 
 
 def better_cov_version() -> str:
@@ -63,6 +64,11 @@ class AnalysisCache:
                     )
                     for item in data["imports"]
                 ),
+                functions=tuple(
+                    FunctionRange(item["name"], item["start"], item["end"])
+                    for item in data["functions"]
+                ),
+                exports=tuple((name, local) for name, local in data["exports"]),
             )
         except (OSError, ValueError, KeyError, TypeError):
             return None
@@ -74,6 +80,11 @@ class AnalysisCache:
                 {"module": item.module, "symbols": list(item.symbols), "level": item.level}
                 for item in analysis.imports
             ],
+            "functions": [
+                {"name": item.name, "start": item.start, "end": item.end}
+                for item in analysis.functions or ()
+            ],
+            "exports": [list(pair) for pair in analysis.exports or ()],
         }
         path = self._path(key)
         try:

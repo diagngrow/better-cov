@@ -3,49 +3,23 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import io
 import keyword
 import tokenize
+from collections import deque
+from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
+from typing import cast
 
 from better_cov.languages.base import (
     FunctionRange,
     ImportReference,
     LanguageAdapter,
+    ScannedFiles,
     source_file_index,
 )
-
-
-class _FunctionRangeVisitor(ast.NodeVisitor):
-    def __init__(self) -> None:
-        """Initialize an empty function-range visitor."""
-        self.ranges: list[FunctionRange] = []
-        self._class_stack: list[str] = []
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        """Visit a class and track its name for contained methods."""
-        self._class_stack.append(node.name)
-        self.generic_visit(node)
-        self._class_stack.pop()
-
-    def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        """Record a function range and visit nested functions."""
-        end = getattr(node, "end_lineno", node.lineno)
-        name = f"{self._class_stack[-1]}.{node.name}" if self._class_stack else node.name
-        self.ranges.append(FunctionRange(name=name, start=node.lineno, end=end))
-        saved = self._class_stack[:]
-        self._class_stack.clear()
-        self.generic_visit(node)
-        self._class_stack[:] = saved
-
-    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
-        """Visit a synchronous function definition."""
-        self._visit_function(node)
-
-    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
-        """Visit an asynchronous function definition."""
-        self._visit_function(node)
 
 
 def _from_import_reference(
@@ -183,6 +157,73 @@ def _extract_import_pairs(source: str) -> list[ImportReference]:
         tree = ast.parse(source)
     except SyntaxError:
         return _extract_import_pairs_fallback(source)
+    return _tree_imports(tree)
+
+
+_Extraction = tuple[tuple[FunctionRange, ...], tuple[ImportReference, ...]]
+#: Ranges and imports of recently parsed sources, by digest: a file is parsed once
+#: for both (the coverage report asks for its ranges after the scan asked for imports).
+_EXTRACTIONS: dict[bytes, _Extraction] = {}
+_EXTRACTIONS_LIMIT = 4096
+
+
+def _digest(source: str) -> bytes:
+    return hashlib.blake2b(source.encode("utf-8", "surrogatepass"), digest_size=16).digest()
+
+
+def _remember(key: bytes, extraction: _Extraction) -> None:
+    if len(_EXTRACTIONS) >= _EXTRACTIONS_LIMIT:
+        _EXTRACTIONS.clear()
+    _EXTRACTIONS[key] = extraction
+
+
+def _extraction(source: str) -> _Extraction:
+    key = _digest(source)
+    cached = _EXTRACTIONS.get(key)
+    if cached is not None:
+        return cached
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        extraction: _Extraction = ((), tuple(_extract_import_pairs_fallback(source)))
+    else:
+        extraction = _scan(tree)
+    _remember(key, extraction)
+    return extraction
+
+
+def _scan(tree: ast.AST) -> _Extraction:
+    """Function ranges and imports in one breadth-first pass over the tree.
+
+    Same results as ``_FunctionRangeVisitor`` (ranges sorted by start line) and as
+    ``ast.walk`` for imports (breadth-first order), without walking the tree twice.
+    """
+    ranges: list[FunctionRange] = []
+    references: list[ImportReference] = []
+    pending: deque[tuple[ast.AST, str | None]] = deque([(tree, None)])
+    while pending:
+        node, owner = pending.popleft()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            name = f"{owner}.{node.name}" if owner else node.name
+            ranges.append(FunctionRange(name, node.lineno, getattr(node, "end_lineno", node.lineno)))
+            child_owner: str | None = None
+        elif isinstance(node, ast.ClassDef):
+            child_owner = node.name
+        else:
+            child_owner = owner
+            if isinstance(node, ast.Import):
+                references.extend(ImportReference(alias.name) for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                references.extend(
+                    _from_import_reference(module, alias.name, node.level) for alias in node.names
+                )
+        pending.extend((child, child_owner) for child in ast.iter_child_nodes(node))
+    ranges.sort(key=lambda item: item.start)
+    return tuple(ranges), tuple(references)
+
+
+def _tree_imports(tree: ast.AST) -> list[ImportReference]:
     references: list[ImportReference] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -209,18 +250,22 @@ class PythonLanguageAdapter(LanguageAdapter):
 
     def extract_function_ranges(self, source: str, suffix: str) -> list[FunctionRange]:
         """Extract function ranges from valid Python source."""
-        try:
-            tree = ast.parse(source)
-        except SyntaxError:
-            return []
-        visitor = _FunctionRangeVisitor()
-        visitor.visit(tree)
-        visitor.ranges.sort(key=lambda item: item.start)
-        return visitor.ranges
+        return list(_extraction(source)[0])
 
     def extract_imports(self, source: str, suffix: str) -> list[ImportReference]:
         """Extract imported symbols from Python source."""
-        return _extract_import_pairs(source)
+        return list(_extraction(source)[1])
+
+    def analysis_snapshot(self, source: str, suffix: str) -> object | None:
+        """Share the single-parse extraction of ``source`` with the main process."""
+        key = _digest(source)
+        extraction = _EXTRACTIONS.get(key)
+        return None if extraction is None else (key, extraction)
+
+    def restore_analysis(self, snapshot: object) -> None:
+        """Store an extraction computed by a worker process."""
+        key, extraction = cast(tuple[bytes, _Extraction], snapshot)
+        _remember(key, extraction)
 
     def resolve_import(
         self,
@@ -256,13 +301,22 @@ class PythonLanguageAdapter(LanguageAdapter):
             f"{module_name.replace('.', '/')}.py",
             f"{module_name.replace('.', '/')}/__init__.py",
         )
-        index = _path_suffix_index(tuple(source_files))
+        if isinstance(source_files, ScannedFiles):
+            index = source_files.derived(
+                "python_path_suffix_index", lambda: _build_path_suffix_index(source_files)
+            )
+        else:
+            index = _path_suffix_index(tuple(source_files))
         return next((index[candidate] for candidate in candidates if candidate in index), None)
 
 
 @lru_cache(maxsize=32)
 def _path_suffix_index(source_files: tuple[Path, ...]) -> dict[str, Path]:
     """Map every path suffix to the first scanned file ending with it, built once per scan."""
+    return _build_path_suffix_index(source_files)
+
+
+def _build_path_suffix_index(source_files: Iterable[Path]) -> dict[str, Path]:
     index: dict[str, Path] = {}
     for source_file in source_files:
         parts = str(source_file).replace("\\", "/").split("/")

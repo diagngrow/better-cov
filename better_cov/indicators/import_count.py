@@ -19,7 +19,13 @@ from pathlib import Path
 
 from better_cov.cache import AnalysisCache
 from better_cov.indicators.base import ImportanceIndicator
-from better_cov.languages.base import FileAnalysis, ImportReference, LanguageAdapter
+from better_cov.languages.base import (
+    FileAnalysis,
+    ImportReference,
+    LanguageAdapter,
+    ScannedFiles,
+    remember_analysis,
+)
 from better_cov.languages.registry import detect_language_adapter, get_language_adapters
 
 _ResolutionKey = tuple[str, str, Path, str]
@@ -122,9 +128,21 @@ def analyse_in_worker(
     return analysis, snapshot
 
 
+def _same_adapter(path: Path, language: str) -> bool:
+    scanned = detect_language_adapter(path, language)
+    reading = detect_language_adapter(path, "auto")
+    return scanned is not None and reading is not None and scanned.name == reading.name
+
+
 def _extract(source: str, suffix: str, adapter: LanguageAdapter | None) -> FileAnalysis:
-    imports = tuple(adapter.extract_imports(source, suffix)) if adapter else ()
-    return FileAnalysis(imports=imports)
+    """Everything later steps need from one file: the report then reads none of it again."""
+    if adapter is None:
+        return FileAnalysis(functions=(), exports=())
+    return FileAnalysis(
+        imports=tuple(adapter.extract_imports(source, suffix)),
+        functions=tuple(adapter.extract_function_ranges(source, suffix)),
+        exports=tuple(sorted(adapter.extract_exports(source, suffix).items())),
+    )
 
 
 class ImportCountIndicator(ImportanceIndicator):
@@ -207,7 +225,12 @@ class ImportCountIndicator(ImportanceIndicator):
                 if adapter is not None and snapshot is not None:
                     adapter.restore_analysis(snapshot)
                 results.append(analysis)
-        return dict(zip(distinct, results))
+        analyses = dict(zip(distinct, results))
+        for path, analysis in analyses.items():
+            adapter = detect_language_adapter(path, self.language)
+            if adapter is not None:
+                remember_analysis(path, adapter.name, analysis)
+        return analyses
 
     def _references(
         self,
@@ -270,7 +293,15 @@ class ImportCountIndicator(ImportanceIndicator):
         Each target file of a reference counts once for that reference.
         """
         symbol_counts: dict[str, int] = defaultdict(int)
-        exports_by_file: dict[Path, dict[str, str]] = {}
+        # Exports are read with the adapter of the file's suffix: an analysis made by
+        # the same adapter already holds them.
+        exports_by_file: dict[Path, dict[str, str]] = {
+            path: dict(analysis.exports)
+            for path, analysis in analyses.items()
+            if analysis.exports is not None
+            and analysis.readable
+            and _same_adapter(path, self.language)
+        }
         for adapter, importer, reference in self._references(source_files, analyses):
             for target in resolutions[self._resolution_key(adapter, importer, reference)]:
                 self._count_target(target, reference, symbol_counts, exports_by_file)
@@ -320,7 +351,7 @@ class ImportCountIndicator(ImportanceIndicator):
         adapters: list[LanguageAdapter],
     ) -> list[Path]:
         extensions = {suffix for adapter in adapters for suffix in adapter.extensions}
-        files: list[Path] = []
+        files = ScannedFiles()
         for base in source_dirs:
             if (
                 base.is_file()

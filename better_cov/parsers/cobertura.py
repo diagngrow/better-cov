@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 from fractions import Fraction
 from pathlib import Path
 
-from better_cov.languages.base import FunctionRange, ReportFileLocator
+from better_cov.languages.base import FunctionRange, ReportFileLocator, known_analysis
 from better_cov.languages.python import PythonLanguageAdapter
 from better_cov.languages.registry import detect_language_adapter
 from better_cov.models import CoverageReport, FunctionCoverage
@@ -336,8 +336,13 @@ def _class_coverage(
     adapter = detect_language_adapter(filename, language)
     if src_file is not None and adapter is not None:
         try:
-            source = src_file.read_text(encoding="utf-8", errors="replace")
-            func_ranges = adapter.extract_function_ranges(source, src_file.suffix.lower())
+            known = known_analysis(src_file, adapter.name)
+            if known is not None and known.functions is not None:
+                # Analysed during the scan of the sources: not read nor parsed again.
+                func_ranges = list(known.functions)
+            else:
+                source = src_file.read_text(encoding="utf-8", errors="replace")
+                func_ranges = adapter.extract_function_ranges(source, src_file.suffix.lower())
             if func_ranges:
                 return _assign_lines_to_functions(
                     line_hits, func_ranges, filename, _never_called(methods, func_ranges)
