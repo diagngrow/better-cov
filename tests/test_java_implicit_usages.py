@@ -112,3 +112,63 @@ def test_static_import_still_counts(tmp_path) -> None:
     scores = _import_scores(tmp_path, [rates, teller])
 
     assert scores["Rates"] > 0
+
+
+def test_fully_qualified_name_in_a_static_call_counts(tmp_path) -> None:
+    """AC-2: ``com.acme.core.Rates.rate()`` written without import counts for ``Rates``."""
+    rates = _class(tmp_path, "com.acme.core", "Rates")
+    teller = _class(
+        tmp_path,
+        "com.acme.app",
+        "Teller",
+        "    int serve() {\n        return com.acme.core.Rates.rate();\n    }\n",
+    )
+
+    scores = _import_scores(tmp_path, [rates, teller])
+
+    assert scores["Rates"] > 0
+
+
+def test_fully_qualified_name_in_a_field_access_counts(tmp_path) -> None:
+    """AC-2: ``com.acme.core.Limits.MAX`` written without import counts for ``Limits``."""
+    limits = _class(tmp_path, "com.acme.core", "Limits")
+    teller = _class(
+        tmp_path,
+        "com.acme.app",
+        "Teller",
+        "    int serve() {\n        return com.acme.core.Limits.MAX;\n    }\n",
+    )
+
+    scores = _import_scores(tmp_path, [limits, teller])
+
+    assert scores["Limits"] > 0
+
+
+def test_a_variable_chain_counts_no_class(tmp_path) -> None:
+    """``order.lines.size()`` names no class: ``Lines`` of the same package stays at 0."""
+    lines = _class(tmp_path, "com.acme.core", "Lines")
+    teller = _class(
+        tmp_path,
+        "com.acme.app",
+        "Teller",
+        "    Object order;\n    int serve() {\n        return order.lines.size();\n    }\n",
+    )
+
+    scores = _import_scores(tmp_path, [lines, teller])
+
+    assert scores["Lines"] == 0
+
+
+def test_a_static_call_inside_a_field_access_still_counts(tmp_path) -> None:
+    """``com.acme.core.Rates.rate().scale``: the call sits inside a field access."""
+    rates = _class(tmp_path, "com.acme.core", "Rates")
+    teller = _class(
+        tmp_path,
+        "com.acme.app",
+        "Teller",
+        "    Object serve() {\n        return com.acme.core.Rates.rate().scale;\n    }\n",
+    )
+
+    scores = _import_scores(tmp_path, [rates, teller])
+
+    assert scores["Rates"] > 0

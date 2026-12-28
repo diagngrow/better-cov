@@ -152,6 +152,21 @@ def _segments(node: Node, data: bytes) -> list[str]:
     return [segment for child in node.named_children for segment in _segments(child, data)]
 
 
+def _name_chain(node: Node | None, data: bytes) -> list[str]:
+    """Names of a chain of plain names, ``a.b.C`` → ``["a", "b", "C"]``; empty when
+    anything else takes part in it (``this``, a call, an array access)."""
+    if node is None:
+        return []
+    if node.type == "identifier":
+        return [_text(node, data)]
+    if node.type == "field_access":
+        target = _name_chain(node.child_by_field_name("object"), data)
+        field = node.child_by_field_name("field")
+        if target and field is not None and field.type == "identifier":
+            return [*target, _text(field, data)]
+    return []
+
+
 def _is_class_name(name: str) -> bool:
     return name[:1].isupper()
 
@@ -205,11 +220,13 @@ def _used_names(root: Node, data: bytes) -> tuple[list[str], list[str], set[str]
             else:
                 qualified.append(".".join(segments))
         elif node.type in {"method_invocation", "field_access"}:
-            target = node.child_by_field_name("object")
-            if target is not None and target.type == "identifier":
-                name = _text(target, data)
-                if _is_class_name(name):
-                    simple.append(name)  # ``Rates.rate()``: a static access.
+            chain = _name_chain(node.child_by_field_name("object"), data)
+            first_class = next((i for i, name in enumerate(chain) if _is_class_name(name)), None)
+            if first_class == 0:
+                simple.append(chain[0])  # ``Rates.rate()``: a static access.
+            elif first_class is not None:
+                # ``com.acme.core.Rates.rate()``, ``com.acme.core.Limits.MAX``.
+                qualified.append(".".join(chain[: first_class + 1]))
         elif node.type in {"marker_annotation", "annotation"}:
             name = node.child_by_field_name("name")
             if name is not None and name.type == "identifier":

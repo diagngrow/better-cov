@@ -12,6 +12,11 @@ class DisplayPaths:
     when the file is below it; else relative to the parent of the source root that
     holds it; a file outside both keeps its complete path.
 
+    A name designates one file (AC-7). Source roots outside ``base`` that end alike
+    (``/a/src`` and ``/b/src``) are named with enough of their parent directories to
+    tell them apart (``a/src/P.php``, ``b/src/P.php``); a name still taken by another
+    file (a repository file, say) gets parent directories of the file until it is free.
+
     ``located`` keeps the complete path behind each short name: importance is looked
     up with it, so that ``Pricing.php`` never matches ``Legacy/Pricing.php`` as a path
     suffix.
@@ -19,18 +24,50 @@ class DisplayPaths:
 
     def __init__(self, base: Path, roots: list[Path]) -> None:
         self._base = base.expanduser().resolve()
-        self._roots = sorted(
-            (root.expanduser().resolve() for root in roots),
-            key=lambda root: len(root.parts),
-            reverse=True,
-        )
+        resolved = dict.fromkeys(root.expanduser().resolve() for root in roots)
+        self._roots = sorted(resolved, key=lambda root: len(root.parts), reverse=True)
+        outside = [root for root in self._roots if not root.is_relative_to(self._base)]
+        self._labels = {root: _label(root, outside) for root in outside}
         self.located: dict[str, str] = {}
+        self._names: dict[Path, str] = {}
 
     def name(self, path: Path) -> str:
         resolved = path.expanduser().resolve()
-        for base in (self._base, *(root.parent for root in self._roots if resolved.is_relative_to(root))):
-            if resolved.is_relative_to(base) and resolved != base:
-                name = resolved.relative_to(base).as_posix()
-                self.located.setdefault(name, str(resolved))
+        if resolved not in self._names:
+            short = self._short_name(resolved)
+            if short is None:
+                return str(path)
+            name = self._free_name(resolved, short)
+            self._names[resolved] = name
+            self.located[name] = str(resolved)
+        return self._names[resolved]
+
+    def _short_name(self, resolved: Path) -> Path | None:
+        """The name relative to the repository or to a source root, ``None`` outside both."""
+        if resolved.is_relative_to(self._base) and resolved != self._base:
+            return resolved.relative_to(self._base)
+        for root in self._roots:
+            if resolved.is_relative_to(root) and resolved != root:
+                label = self._labels.get(root, Path(root.name))
+                return label / resolved.relative_to(root)
+        return None
+
+    def _free_name(self, resolved: Path, short: Path) -> str:
+        """``short``, lengthened with the file's parent directories while another file
+        holds it; the complete path when nothing shorter is free."""
+        parts = resolved.parts
+        for size in range(len(short.parts), len(parts)):
+            name = Path(*parts[len(parts) - size :]).as_posix()
+            if name not in self.located:
                 return name
-        return str(path)
+        return str(resolved)
+
+
+def _label(root: Path, roots: list[Path]) -> Path:
+    """The last directories of ``root``, as few as tell it apart from the other ``roots``."""
+    others = [other for other in roots if other != root]
+    for size in range(1, len(root.parts)):
+        tail = root.parts[-size:]
+        if all(other.parts[-size:] != tail for other in others):
+            return Path(*tail)
+    return root

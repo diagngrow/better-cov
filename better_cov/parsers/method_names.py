@@ -216,16 +216,19 @@ def _merged_coverage(members: list[ReportedMethod]) -> tuple[float, int, int]:
     if len(members) == 1:
         only = members[0]
         return only.line_rate, only.covered, only.total
-    if all(member.line_hits for member in members):
-        hits: dict[int, int] = {}
-        for member in members:
+    # Lines listed by several members (a line shared by two lambdas) count once; a
+    # member reported with counters only adds them.
+    hits: dict[int, int] = {}
+    covered = total = 0
+    for member in members:
+        if member.line_hits:
             for number, count in member.line_hits.items():
                 hits[number] = max(count, hits.get(number, 0))
-        covered = sum(1 for count in hits.values() if count > 0)
-        total = len(hits)
-    else:
-        covered = sum(member.covered for member in members)
-        total = sum(member.total for member in members)
+        else:
+            covered += member.covered
+            total += member.total
+    covered += sum(1 for count in hits.values() if count > 0)
+    total += len(hits)
     return (covered / total if total else 0.0), covered, total
 
 

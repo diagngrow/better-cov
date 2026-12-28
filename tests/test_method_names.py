@@ -241,3 +241,36 @@ def test_empty_coverlet_classes_add_no_function(tmp_path, monkeypatch, capsys) -
 
     data = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
     assert [(item["function"], item["lines_total"]) for item in data["functions"]] == [("MapTodos", 2)]
+
+
+def test_a_line_shared_by_two_lambdas_counts_once_when_the_method_has_no_line() -> None:
+    """``Run`` lists no line, its two lambdas share line 5, hit by one of them: the
+    line is covered once, not counted twice (100 %, not 50 %)."""
+    def lambda_(hits: int) -> ReportedMethod:
+        return ReportedMethod("Batch", "Run", (), True, 5, float(hits), hits, 1, {5: hits})
+
+    functions = merge_methods(
+        "Batch.cs",
+        [ReportedMethod("Batch", "Run", (), False, 1, 0.0, 0, 0), lambda_(1), lambda_(0)],
+        qualified=False,
+        constructors=CSHARP_CONSTRUCTORS,
+    )
+
+    assert [(f.function, f.line_rate, f.lines_covered, f.lines_total) for f in functions] == [
+        ("Run", 1.0, 1, 1),
+    ]
+
+
+def test_lines_of_a_part_without_line_hits_still_add_up() -> None:
+    """A part reported with counters only (no per-line hits) keeps adding its counts."""
+    functions = merge_methods(
+        "Batch.cs",
+        [
+            ReportedMethod("Batch", "Run", (), False, 1, 0.5, 1, 2),
+            ReportedMethod("Batch", "Run", (), True, 5, 1.0, 1, 1, {5: 1}),
+        ],
+        qualified=False,
+        constructors=CSHARP_CONSTRUCTORS,
+    )
+
+    assert [(f.lines_covered, f.lines_total) for f in functions] == [(2, 3)]
