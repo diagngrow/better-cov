@@ -31,8 +31,12 @@ _SCRIPT = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 #: Opening and closing ``template`` tags, counted to find the end of the root template
-#: (``<template v-if>`` blocks nest inside it). Self-closing tags do not nest.
-_TEMPLATE_TAG = re.compile(r"<(?P<close>/?)template\b[^<>]*?(?P<self>/?)>", re.IGNORECASE)
+#: (``<template v-if>`` blocks nest inside it). Self-closing tags do not nest. Quoted
+#: attribute values are read whole, like in ``_SCRIPT``: ``v-if="a < b"`` stays one tag.
+_TEMPLATE_TAG = re.compile(
+    r"<(?P<close>/?)template\b(?:[^<>\"'/]|\"[^\"]*\"|'[^']*'|/(?!>))*(?P<self>/?)>",
+    re.IGNORECASE,
+)
 #: ``lang`` itself, not an attribute that merely ends with it (``data-lang``).
 _LANG = re.compile(r"""(?<![\w-])lang\s*=\s*["']?(?P<lang>[a-z]+)""", re.IGNORECASE)
 _NOT_LINE_BREAK = re.compile(r"[^\r\n]")

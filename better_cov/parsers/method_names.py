@@ -149,11 +149,16 @@ def java_parameters(descriptor: str | None) -> tuple[str, ...]:
 def csharp_source_method(class_name: str, method: str) -> tuple[str, str, bool]:
     """Return ``(owner, source method, generated)`` for a coverlet class and method.
 
-    ``Acme.Batch/<RunAsync>d__5`` + ``MoveNext`` → ``("Batch", "RunAsync", True)``.
+    ``Acme.Batch/<RunAsync>d__5`` + ``MoveNext`` → ``("Batch", "RunAsync", True)``. A
+    nested class is owned by every enclosing class (``Acme.A/Item`` → ``A.Item``), so that
+    two nested classes of the same name in one file keep their methods apart.
     """
     segments = class_name.replace("+", "/").split("/")
     real = [segment for segment in segments if not segment.startswith("<")]
-    owner = real[-1].rsplit(".", 1)[-1] if real else class_name
+    if real:
+        owner = ".".join((real[0].rsplit(".", 1)[-1], *real[1:]))
+    else:
+        owner = class_name
     if method.startswith("<"):
         found = _CS_SOURCE.search(method)
         if found:

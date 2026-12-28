@@ -50,3 +50,24 @@ def test_many_unfinished_tags_give_at_most_one_script(unit, langs) -> None:
 
     assert [script.lang for script in scripts] == langs
 
+
+
+def test_a_less_than_sign_in_a_nested_template_attribute_keeps_the_root_open() -> None:
+    """``<template v-if="a < b">`` nests in the root template: its ``</template>`` does
+    not close the root, so ``'<script>'`` in a later expression stays template text."""
+    source = (
+        "<template>\n"
+        '  <template v-if="a < b"><span>small</span></template>\n'
+        "  <div>{{ '<script>' }}</div>\n"
+        "</template>\n"
+        '<script setup lang="ts">\n'
+        "function run(): number {\n"
+        "  return 1\n"
+        "}\n"
+        "</script>\n"
+    )
+
+    scripts = extract_scripts(source)
+
+    assert [script.lang for script in scripts] == ["ts"]
+    assert scripts[0].source.splitlines()[5] == "function run(): number {"

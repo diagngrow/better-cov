@@ -28,7 +28,8 @@ from better_cov.parsers.method_names import (
         ("Acme.Batch", "<Run>g__Priced|4_1", ("Batch", "Run", True)),
         ("Acme.Batch/<>c__DisplayClass1_0", "<Run>b__0", ("Batch", "Run", True)),
         ("Acme.Batch", ".ctor", ("Batch", ".ctor", False)),
-        ("Acme.Outer/Inner", "Compute", ("Inner", "Compute", False)),
+        ("Acme.Outer/Inner", "Compute", ("Outer.Inner", "Compute", False)),
+        ("Acme.A/Item/<>c", "<Run>b__0_0", ("A.Item", "Run", True)),
     ],
 )
 def test_coverlet_generated_members_name_their_source_method(class_name, method, expected) -> None:
@@ -106,6 +107,25 @@ def test_same_method_name_in_two_csharp_classes_of_one_file_stays_two_functions(
         ("A.Run", 1, 1),
         ("B.Run", 0, 1),
         ("Stop", 1, 1),
+    ]
+
+
+def test_nested_classes_of_the_same_name_keep_their_methods_apart() -> None:
+    """``A/Item.Run`` covered and ``B/Item.Run`` not covered, in one C# file: their
+    owners are ``A.Item`` and ``B.Item``, so they stay two functions."""
+    reported = [
+        ReportedMethod(owner, name, (), generated, 1, float(hits), hits, 1)
+        for class_name, hits in (("Acme.A/Item", 1), ("Acme.B/Item", 0))
+        for owner, name, generated in [csharp_source_method(class_name, "Run")]
+    ]
+
+    functions = merge_methods(
+        "Items.cs", reported, qualified=False, constructors=CSHARP_CONSTRUCTORS
+    )
+
+    assert [(f.function, f.lines_covered) for f in functions] == [
+        ("A.Item.Run", 1),
+        ("B.Item.Run", 0),
     ]
 
 

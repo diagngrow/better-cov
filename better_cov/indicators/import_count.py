@@ -318,7 +318,9 @@ class ImportCountIndicator(ImportanceIndicator):
     ) -> dict[str, int]:
         """Count resolved ``path`` and ``path::symbol`` keys in source-file order.
 
-        Each target file of a reference counts once for that reference.
+        Each target file of a reference counts once for that reference. A file never
+        counts as its own importer (a PHP class naming itself, ``new Money()`` in
+        ``Money.php``).
         """
         symbol_counts: dict[str, int] = defaultdict(int)
         # Exports are read with the adapter of the file's suffix: an analysis made by
@@ -332,6 +334,8 @@ class ImportCountIndicator(ImportanceIndicator):
         }
         for adapter, importer, reference in self._references(source_files, analyses):
             for target in resolutions[self._resolution_key(adapter, importer, reference)]:
+                if target == importer:
+                    continue
                 self._count_target(target, reference, symbol_counts, exports_by_file)
         return dict(symbol_counts)
 

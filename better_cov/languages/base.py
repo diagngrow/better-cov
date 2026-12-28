@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -139,7 +140,7 @@ _REPORT_SEARCH_IGNORED = frozenset({".git", ".venv", "node_modules", "vendor", "
 
 
 def _path_parts(path: str) -> tuple[str, ...]:
-    return tuple(part for part in path.replace("\\", "/").split("/") if part)
+    return tuple(part for part in path.replace("\\", "/").split("/") if part and part != ".")
 
 
 class ReportFileLocator:
@@ -149,10 +150,12 @@ class ReportFileLocator:
     (``<source>/work/src</source>`` + ``Billing/Pricing.php``). A scanned file can only
     describe an entry when its path ends with every segment of the entry's relative
     ``filename`` (``Api/Program.cs`` never describes ``Worker/Program.cs``); an absolute
-    ``filename`` must match its directory and name at least. Among those files, the one
-    sharing the longest path suffix with ``<source>/<filename>`` (or ``filename`` alone)
-    wins; ``None`` when no file matches or when two match equally well. ``module``, when
-    given, must be one of the directories of the file (a JaCoCo ``<group>``). The roots
+    ``filename`` (POSIX, drive letter or UNC) must match its directory and name at least,
+    and a relative one with ``..`` the segments after its last ``..``. Among those files,
+    the one sharing the longest path suffix with ``<source>/<filename>`` (or ``filename``
+    alone) wins; ``None`` when no file matches or when two match equally well. ``module``,
+    when given, keeps the files having it among their directories (a JaCoCo ``<group>``),
+    unless no file has it (a group named after its artifactId). The roots
     are indexed by file name once, on first use, without descending into ignored
     directories.
     """
@@ -170,14 +173,20 @@ class ReportFileLocator:
         name = own[-1] if own else ""
         if not name:
             return None
-        required = min(2, len(own)) if filename.replace("\\", "/").startswith("/") else len(own)
+        required = min(2, len(own)) if _is_absolute(filename) else _known_length(own)
+        candidates = [
+            candidate
+            for candidate in sorted(set(self._files_by_name().get(name, ())))
+            if _common_suffix_length(candidate.parts, own) >= required
+        ]
+        if module is not None:
+            in_module = [c for c in candidates if module in c.parts[:-1]]
+            # A ``<group>`` named after the artifactId (``acme-billing`` for ``billing/``)
+            # is no directory: the group then does not narrow the search.
+            candidates = in_module or candidates
         best: list[Path] = []
         best_length = 0
-        for candidate in sorted(set(self._files_by_name().get(name, ()))):
-            if _common_suffix_length(candidate.parts, own) < required:
-                continue
-            if module is not None and module not in candidate.parts[:-1]:
-                continue
+        for candidate in candidates:
             length = max(_common_suffix_length(candidate.parts, target) for target in wanted)
             if length > best_length:
                 best, best_length = [candidate], length
@@ -208,6 +217,20 @@ def locate_report_file(
 ) -> Path | None:
     """Locate one report entry (see ``ReportFileLocator``, which indexes once for many)."""
     return ReportFileLocator(report_sources, source_roots).locate(filename)
+
+
+_WINDOWS_ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|[\\/]{2})")
+
+
+def _is_absolute(filename: str) -> bool:
+    """POSIX (``/work/src/A.php``), drive-letter (``C:\\agent\\A.cs``) or UNC path."""
+    return filename.startswith("/") or _WINDOWS_ABSOLUTE.match(filename) is not None
+
+
+def _known_length(parts: tuple[str, ...]) -> int:
+    """Segments of a relative path that a scanned file must end with: those after the
+    last ``..`` (``../src/A.cs`` → ``src/A.cs``)."""
+    return parts[::-1].index("..") if ".." in parts else len(parts)
 
 
 def _common_suffix_length(left: tuple[str, ...], right: tuple[str, ...]) -> int:
