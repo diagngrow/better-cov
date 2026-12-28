@@ -16,7 +16,7 @@ but poorly covered files form the "untested core".
 
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -63,8 +63,8 @@ class FileScore:
 
     file: str
     importance_percentile: float
-    """Share of the other report files at most as important as this one, in [0.0, 1.0]:
-    files tied at the top, and a file alone in the report, are at 1.0."""
+    """Share of the other report files strictly less important than this one, in
+    [0.0, 1.0]; files tied at the top, and a file alone in the report, are at 1.0."""
     line_rate: float
     lines_covered: int
     lines_total: int
@@ -289,9 +289,11 @@ def _aggregate_files(
     function (``file_lines`` only, e.g. a JaCoCo marker interface) are ranked too.
 
     A file's importance is the highest of its own score (``file_importance``) and of
-    its functions' raw importances. Its percentile is the share of the other files at
-    most as important: files tied at the top, and a file alone, are at 1.0. A file
-    nobody uses (importance 0) is never part of the untested core.
+    its functions' raw importances. Its percentile is the share of the other files
+    strictly less important: tied files share the bottom of their group, so a large
+    tie group below the top does not reach the threshold as a whole; files tied at the
+    top, and a file alone, are at 1.0. A file nobody uses (importance 0) is never part
+    of the untested core.
     """
     grouped: dict[str, list[tuple[FunctionScore, float]]] = {}
     for score, raw_importance in zip(function_scores, raw_importances):
@@ -314,7 +316,9 @@ def _aggregate_files(
         entries = grouped[path]
         importance = file_importances[path]
         percentile = (
-            (bisect_right(ranked, importance) - 1) / denominator if denominator > 0 else 1.0
+            bisect_left(ranked, importance) / denominator
+            if denominator > 0 and importance < ranked[-1]
+            else 1.0
         )
         # The report's own counters for the file, when it has them: they include the
         # lines outside any method, which a sum over methods would miss.
