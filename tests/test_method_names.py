@@ -9,6 +9,7 @@ import pytest
 
 from better_cov.cli import main
 from better_cov.parsers.method_names import (
+    CSHARP_CONSTRUCTORS,
     JAVA_CONSTRUCTORS,
     ReportedMethod,
     csharp_parameters,
@@ -116,3 +117,48 @@ def test_relative_paths_use_the_project_dir(tmp_path, monkeypatch, capsys) -> No
     data = json.loads((elsewhere / "out.json").read_text(encoding="utf-8"))
     assert {item["file"] for item in data["functions"]} == {"src/Billing/Pricing.php"}
     assert Path(data["files"][0]["file"]).as_posix() == "src/Billing/Pricing.php"
+
+
+def test_constructors_and_static_initializers_get_readable_names() -> None:
+    """No raw ``<init>``, ``<clinit>``, ``.ctor`` or ``.cctor``: ``Cart.Cart`` for a
+    unique constructor in both languages, ``Cart.static`` for a static initializer."""
+    def method(name: str, parameters: tuple[str, ...] = ()) -> ReportedMethod:
+        return ReportedMethod("Cart", name, parameters, False, 1, 1.0, 1, 1)
+
+    java = merge_methods(
+        "Cart.java", [method("<init>"), method("<clinit>")], qualified=True,
+        constructors=JAVA_CONSTRUCTORS,
+    )
+    csharp = merge_methods(
+        "Cart.cs", [method(".ctor", ("int",)), method(".cctor"), method("Total")], qualified=False,
+        constructors=CSHARP_CONSTRUCTORS,
+    )
+
+    assert [f.function for f in java] == ["Cart.Cart", "Cart.static"]
+    assert [f.function for f in csharp] == ["Cart.Cart", "Cart.static", "Total"]
+
+
+@pytest.mark.parametrize(
+    ("report", "sources", "language"),
+    [
+        ("real_java/coverage/jacoco.xml", "real_java/src/main/java", "java"),
+        ("real_csharp/coverage/coverage.cobertura.xml", "real_csharp/src", "csharp"),
+    ],
+)
+def test_no_raw_constructor_name_reaches_the_json(report, sources, language, tmp_path, monkeypatch, capsys) -> None:
+    projects = Path(__file__).parent / "fixtures" / "projects"
+    monkeypatch.chdir(tmp_path)
+    assert main(
+        [
+            "--coverage-xml", str(projects / report),
+            "--source-dirs", str(projects / sources),
+            "--language", language,
+            "--output", "out.json",
+        ]
+    ) == 0
+    data = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    names = [item["function"] for item in data["functions"]] + [
+        name for item in data["files"] for name in item["uncovered_functions"]
+    ]
+    raw = [name for name in names if any(token in name for token in ("<init>", "<clinit>", ".ctor", ".cctor"))]
+    assert raw == []

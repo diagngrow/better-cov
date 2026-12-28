@@ -157,4 +157,6 @@ def test_jacoco_report_is_read_directly(tmp_path, language) -> None:
         for item in functions
     }
     assert {item.file for item in functions} == {"com/acme/billing/Pricing.java"}
-    assert by_method == {"<init>": (1.0, 2, 2), "compute": (0.0, 0, 1)}
+    # Constructors are named after their class (spec #147, AC-10: decision of the
+    # developer at PAUSE-HUMAINE-1, this assertion only).
+    assert by_method == {"Pricing": (1.0, 2, 2), "compute": (0.0, 0, 1)}

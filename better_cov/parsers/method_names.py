@@ -6,10 +6,11 @@ Compilers write methods that do not exist in the source code: the ``MoveNext`` o
 is attached to the source method it comes from, and their lines are merged.
 
 A method keeps its report name when it is unique in its class (``compute`` in C#,
-``Pricing.compute`` in Java, constructors ``.ctor`` / ``<init>``); overloads are shown
-``Class.method(TypeA, TypeB)`` with the simple types of their signature, constructors
-named after their class (``Cart.Cart(int)``). Line numbers are never part of a name:
-they change with every edit.
+``Pricing.compute`` in Java); overloads are shown ``Class.method(TypeA, TypeB)`` with
+the simple types of their signature. Constructors are named after their class in both
+languages (``Cart.Cart``, ``Cart.Cart(int)``), static initializers ``Cart.static``
+(``static`` is a keyword: no method has that name). Line numbers are never part of a
+name: they change with every edit.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ from better_cov.models import FunctionCoverage
 
 _CS_CONSTRUCTORS = {".ctor"}
 _JAVA_CONSTRUCTORS = {"<init>"}
+_STATIC_INITIALIZERS = {".cctor", "<clinit>"}
+_STATIC_NAME = "static"
 #: ``<Name>`` written by the C# compiler around the source method of a generated member.
 _CS_SOURCE = re.compile(r"<([^<>]+)>")
 _JAVA_LAMBDA = re.compile(r"^lambda\$(?P<method>[^$]+)\$\d+$")
@@ -235,11 +238,16 @@ def merge_methods(
     named: dict[str, list[ReportedMethod]] = {}
     for head in heads:
         overloads = {m.parameters for m in sources.get((head.owner, head.name), [])}
+        if head.name in constructors:
+            display, always_qualified = head.owner.rsplit(".", 1)[-1], True
+        elif head.name in _STATIC_INITIALIZERS:
+            display, always_qualified = _STATIC_NAME, True
+        else:
+            display, always_qualified = head.name, qualified
         if len(overloads) > 1:
-            display = head.owner.rsplit(".", 1)[-1] if head.name in constructors else head.name
             name = f"{head.owner}.{display}({', '.join(head.parameters)})"
         else:
-            name = f"{head.owner}.{head.name}" if qualified else head.name
+            name = f"{head.owner}.{display}" if always_qualified else display
         named.setdefault(name, []).extend(members[id(head)])
 
     results: list[FunctionCoverage] = []

@@ -1,7 +1,7 @@
 """Java source analysis with Tree-sitter.
 
 Functions are named after their enclosing classes (``Outer.Inner.method``); constructors
-are named ``<init>`` like in JaCoCo reports. Using a class counts for the whole file that
+are named after their class (``Outer.Inner.Inner``), like the JaCoCo parser names them. Using a class counts for the whole file that
 declares it: imports produce file-level references, and so do the classes used without an
 import (same package, fully qualified name, on-demand ``import a.b.*``).
 """
@@ -46,7 +46,6 @@ _TYPE_BODIES = {
     "interface_body",
 }
 _CONSTRUCTORS = {"compact_constructor_declaration", "constructor_declaration"}
-_CONSTRUCTOR_NAME = "<init>"
 
 
 def _parse(source: str) -> tuple[Node, bytes]:
@@ -81,7 +80,7 @@ def _type_functions(declaration: Node, owner: str, data: bytes) -> Iterator[Func
             member.type == "method_declaration" and member.child_by_field_name("body")
         ):
             method = (
-                _CONSTRUCTOR_NAME
+                name
                 if member.type in _CONSTRUCTORS
                 else _text(member.child_by_field_name("name"), data)
             )
