@@ -22,14 +22,19 @@ _DEFAULT_LANG = "js"
 #: not read as a comment). A ``>`` ends a tag's attributes only outside a quoted value
 #: (``generic="T extends X<Y>"``); an unquoted ``<`` cannot belong to a tag, which keeps
 #: the scan linear on unfinished files. An unclosed comment or ``<script>`` runs to the end
-#: of the file, for the same reason.
+#: of the file, for the same reason. A root ``<template>`` block is skipped whole (see
+#: ``_TEMPLATE_TAG``): its expressions may hold ``'<script>'`` or ``'<!--'`` as text.
 _SCRIPT = re.compile(
     r"<!--.*?(?:-->|\Z)"
     r"|<script\b(?P<attrs>(?:[^<>\"']|\"[^\"]*\"|'[^']*')*?)(?:/>|>(?P<body>.*?)(?:</script\s*>|\Z))"
-    r"|<[a-z][^\s/<>\"']*(?:[\s/](?:[^<>\"']|\"[^\"]*\"|'[^']*')*)?>",
+    r"|<(?P<tag>[a-z][^\s/<>\"']*)(?:[\s/](?:[^<>\"']|\"[^\"]*\"|'[^']*')*)?>",
     re.DOTALL | re.IGNORECASE,
 )
-_LANG = re.compile(r"""\blang\s*=\s*["']?(?P<lang>[a-z]+)""", re.IGNORECASE)
+#: Opening and closing ``template`` tags, counted to find the end of the root template
+#: (``<template v-if>`` blocks nest inside it). Self-closing tags do not nest.
+_TEMPLATE_TAG = re.compile(r"<(?P<close>/?)template\b[^<>]*?(?P<self>/?)>", re.IGNORECASE)
+#: ``lang`` itself, not an attribute that merely ends with it (``data-lang``).
+_LANG = re.compile(r"""(?<![\w-])lang\s*=\s*["']?(?P<lang>[a-z]+)""", re.IGNORECASE)
 _NOT_LINE_BREAK = re.compile(r"[^\r\n]")
 
 
@@ -72,10 +77,28 @@ def extract_scripts(source: str) -> list[VueScript]:
     are ignored.
     """
     spans_by_lang: dict[str, list[tuple[int, int]]] = {}
-    for match in _SCRIPT.finditer(source):
+    position = 0
+    while (match := _SCRIPT.search(source, position)) is not None:
+        position = match.end()
         if match.group("body") is not None:
             spans_by_lang.setdefault(_lang(match.group("attrs")), []).append(match.span("body"))
+        elif (match.group("tag") or "").lower() == "template" and not match.group().endswith("/>"):
+            position = _template_end(source, position)
     return [VueScript(_keep_spans(source, spans), lang) for lang, spans in spans_by_lang.items()]
+
+
+def _template_end(source: str, start: int) -> int:
+    """Return the position after the ``</template>`` closing the template opened before
+    ``start``, or the end of the file when it is never closed."""
+    depth = 1
+    for tag in _TEMPLATE_TAG.finditer(source, start):
+        if tag.group("close"):
+            depth -= 1
+            if depth == 0:
+                return tag.end()
+        elif not tag.group("self"):
+            depth += 1
+    return len(source)
 
 
 def is_vue(suffix: str) -> bool:
