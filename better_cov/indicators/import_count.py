@@ -150,6 +150,8 @@ class ImportCountIndicator(ImportanceIndicator):
 
     # Below this many files, starting worker processes costs more than it saves.
     PARALLEL_MIN_FILES = 64
+    # Files looked up in the cache before giving up on a cold one.
+    CACHE_PROBE = 32
 
     def __init__(
         self,
@@ -199,38 +201,60 @@ class ImportCountIndicator(ImportanceIndicator):
         results in input order, so the outcome does not depend on the job count.
         """
         distinct = list(dict.fromkeys(source_files))
-        jobs = min(self.jobs, len(distinct))
-        if jobs <= 1 or len(distinct) < self.PARALLEL_MIN_FILES:
+        known = self._cached_analyses(distinct)
+        missing = [path for path in distinct if path not in known]
+        jobs = min(self.jobs, len(missing))
+        if jobs <= 1 or len(missing) < self.PARALLEL_MIN_FILES:
             results = [
-                analyse_source_file(path, self.language, self.cache) for path in distinct
+                known.get(path) or analyse_source_file(path, self.language, self.cache)
+                for path in distinct
             ]
         else:
             # Imported lazily: multiprocessing is slow to import and most runs are small.
             from concurrent.futures import ProcessPoolExecutor
 
-            chunksize = max(1, len(distinct) // (jobs * 4))
+            chunksize = max(1, len(missing) // (jobs * 4))
             with ProcessPoolExecutor(max_workers=jobs) as executor:
                 outcomes = list(
                     executor.map(
                         analyse_in_worker,
-                        distinct,
+                        missing,
                         repeat(self.language),
                         repeat(self.cache),
                         chunksize=chunksize,
                     )
                 )
-            results = []
-            for path, (analysis, snapshot) in zip(distinct, outcomes):
+            for path, (analysis, snapshot) in zip(missing, outcomes):
                 adapter = detect_language_adapter(path, self.language)
                 if adapter is not None and snapshot is not None:
                     adapter.restore_analysis(snapshot)
-                results.append(analysis)
+                known[path] = analysis
+            results = [known[path] for path in distinct]
         analyses = dict(zip(distinct, results))
         for path, analysis in analyses.items():
             adapter = detect_language_adapter(path, self.language)
             if adapter is not None:
                 remember_analysis(path, adapter.name, analysis)
         return analyses
+
+    def _cached_analyses(self, files: list[Path]) -> dict[Path, FileAnalysis]:
+        """Analyses already in the cache, read in this process: workers only get the
+        files left to analyse (a warm cache needs no worker at all)."""
+        if self.cache is None:
+            return {}
+        found: dict[Path, FileAnalysis] = {}
+        for position, path in enumerate(files):
+            if position == self.CACHE_PROBE and not found:
+                return {}  # A cold cache: the workers read and store everything.
+            source = read_source(path)
+            adapter = detect_language_adapter(path, self.language)
+            if source is None:
+                continue
+            suffix = path.suffix.lower()
+            analysis = self.cache.load(self.cache.key(source, suffix, (adapter.name if adapter else "",)))
+            if analysis is not None:
+                found[path] = analysis
+        return found
 
     def _references(
         self,
