@@ -1,9 +1,12 @@
 """Parse JaCoCo XML reports (``jacoco.xml``) directly.
 
-Each ``<method>`` becomes one function named ``Class.method`` (nested classes
-``Outer$Inner`` become ``Outer.Inner``; constructors keep JaCoCo's ``<init>``). Its file
-is the package path joined with the class's ``sourcefilename``, e.g.
-``com/acme/billing/Pricing.java``. Coverage comes from the method's ``LINE`` counter.
+Each source method becomes one function named ``Class.method`` (nested classes
+``Outer$Inner`` become ``Outer.Inner``; a unique constructor keeps JaCoCo's ``<init>``;
+overloads are ``Class.method(int, String)``, see ``parsers.method_names``). Lambdas
+(``lambda$total$0``) count in their enclosing method. Its file is the package path
+joined with the class's ``sourcefilename``, e.g. ``com/acme/billing/Pricing.java``.
+Coverage comes from the methods' ``LINE`` counters; each file's own counter, which
+counts every line once, gives ``file_lines``.
 
 An aggregated report (``jacoco:report-aggregate``) holds one ``<group>`` per module, and
 two modules may hold the same package and file name: a grouped file is named by the
@@ -17,6 +20,13 @@ from collections.abc import Iterator
 
 from better_cov.languages.base import ReportFileLocator
 from better_cov.models import CoverageReport, FunctionCoverage
+from better_cov.parsers.method_names import (
+    JAVA_CONSTRUCTORS,
+    ReportedMethod,
+    java_parameters,
+    java_source_method,
+    merge_methods,
+)
 from better_cov.parsers.paths import DisplayPaths
 
 
@@ -101,26 +111,44 @@ def parse_jacoco_report(
             name = source.get("name")
             if name:
                 file_lines[namer.name(groups, package_name, name)] = _line_counts(source)
-    return CoverageReport(_methods(root, namer), file_lines)
+    return CoverageReport(_methods(root, namer), file_lines, frozenset(file_lines))
+
+
+def _first_line(method: ET.Element) -> int | None:
+    try:
+        line = int(method.get("line", ""))
+    except ValueError:
+        return None
+    return line if line > 0 else None
 
 
 def _methods(root: ET.Element, namer: _FileNamer) -> list[FunctionCoverage]:
-    """One function per ``<method>``, with its ``LINE`` counter."""
-    results: list[FunctionCoverage] = []
+    """One function per source method, lambdas merged, in report order."""
+    by_file: dict[str, list[ReportedMethod]] = {}
     for groups, package in _packages(root):
         package_name = package.get("name", "").strip("/")
         for cls in package.findall("class"):
             filename = namer.name(groups, package_name, _source_name(cls))
             owner = _class_name(cls.get("name", "<unknown>"))
+            methods = by_file.setdefault(filename, [])
             for method in cls.findall("method"):
                 covered, total = _line_counts(method)
-                results.append(
-                    FunctionCoverage(
-                        file=filename,
-                        function=f"{owner}.{method.get('name', '<unknown>')}",
+                name, generated = java_source_method(method.get("name", "<unknown>"))
+                methods.append(
+                    ReportedMethod(
+                        owner=owner,
+                        name=name,
+                        parameters=java_parameters(method.get("desc")),
+                        generated=generated,
+                        first_line=_first_line(method),
                         line_rate=covered / total if total else 0.0,
-                        lines_covered=covered,
-                        lines_total=total,
+                        covered=covered,
+                        total=total,
                     )
                 )
+    results: list[FunctionCoverage] = []
+    for filename, methods in by_file.items():
+        results.extend(
+            merge_methods(filename, methods, qualified=True, constructors=JAVA_CONSTRUCTORS)
+        )
     return results

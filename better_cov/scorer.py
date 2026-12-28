@@ -112,6 +112,7 @@ def compute_weighted_coverage(
     untested_core_percentile: float = DEFAULT_UNTESTED_CORE_PERCENTILE,
     untested_core_coverage: float = DEFAULT_UNTESTED_CORE_COVERAGE,
     file_lines: dict[str, tuple[int, int]] | None = None,
+    unique_line_files: frozenset[str] | None = None,
 ) -> WeightedCoverageResult:
     """Computes the weighted coverage score.
 
@@ -125,6 +126,10 @@ def compute_weighted_coverage(
             belong to the untested core.
         untested_core_coverage: Line coverage below which an important file
             belongs to the untested core.
+        file_lines: Each report file's own ``(covered, total)`` lines.
+        unique_line_files: Files whose functions may share lines: when their
+            functions count more lines than the file has, the raw coverage counts
+            their ``file_lines`` instead of the sum over their functions.
 
     Returns:
         WeightedCoverageResult with global score and per-function details.
@@ -203,9 +208,23 @@ def compute_weighted_coverage(
             / total_importance
         )
 
-    total_lines = sum(fc.lines_total for fc in functions)
+    function_lines: dict[str, int] = {}
+    for fc in functions:
+        function_lines[fc.file] = function_lines.get(fc.file, 0) + fc.lines_total
+    # Only files whose functions count some line twice: elsewhere the functions' sum
+    # stays the raw coverage of 0.3.0.
+    by_file_lines = {
+        path: counts
+        for path, counts in (file_lines or {}).items()
+        if unique_line_files
+        and path in unique_line_files
+        and function_lines.get(path, 0) > counts[1]
+    }
+    summed = [fc for fc in functions if fc.file not in by_file_lines]
+    total_lines = sum(fc.lines_total for fc in summed) + sum(t for _, t in by_file_lines.values())
     raw_coverage = (
-        sum(fc.lines_covered for fc in functions) / total_lines
+        (sum(fc.lines_covered for fc in summed) + sum(c for c, _ in by_file_lines.values()))
+        / total_lines
         if total_lines > 0
         else 0.0
     )

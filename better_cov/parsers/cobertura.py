@@ -18,6 +18,13 @@ from better_cov.languages.python import PythonLanguageAdapter
 from better_cov.languages.registry import detect_language_adapter
 from better_cov.models import CoverageReport, FunctionCoverage
 from better_cov.parsers.jacoco import parse_jacoco_report
+from better_cov.parsers.method_names import (
+    CSHARP_CONSTRUCTORS,
+    ReportedMethod,
+    csharp_parameters,
+    csharp_source_method,
+    merge_methods,
+)
 from better_cov.parsers.paths import DisplayPaths
 
 _MODULE = "<module>"
@@ -400,14 +407,23 @@ def parse_coverage_report(
     roots = scanned_roots + report_roots
     locator = ReportFileLocator(report_sources, scanned_roots)
 
-    results: list[FunctionCoverage] = []
+    results: list[FunctionCoverage | str] = []
+    generated: dict[str, list[ReportedMethod]] = {}
     hits_by_file: dict[str, dict[int, int]] = {}
     for package in root.iter("package"):
         for cls in package.iter("class"):
             raw = cls.get("filename", "<unknown>")
             located = _report_file(raw, language, locator, report_roots + [xml_dir])
             filename = namer.name(located) if located is not None else raw
-            results.extend(_class_coverage(cls, filename, xml_dir, roots, language, located))
+            reported = _coverlet_methods(cls, raw, language)
+            if reported is not None:
+                # Merged per file at the end: generated members live in their own classes.
+                if filename not in generated:
+                    generated[filename] = []
+                    results.append(filename)
+                generated[filename].extend(reported)
+            else:
+                results.extend(_class_coverage(cls, filename, xml_dir, roots, language, located))
             file_hits = hits_by_file.setdefault(filename, {})
             for number, hits in _line_hits_from_element(cls).items():
                 file_hits[number] = max(hits, file_hits.get(number, 0))
@@ -416,7 +432,47 @@ def parse_coverage_report(
         for filename, line_hits in hits_by_file.items()
         if line_hits
     }
-    return CoverageReport(results, file_lines)
+    functions: list[FunctionCoverage] = []
+    for item in results:
+        if isinstance(item, str):
+            functions.extend(
+                merge_methods(item, generated[item], qualified=False, constructors=CSHARP_CONSTRUCTORS)
+            )
+        else:
+            functions.append(item)
+    return CoverageReport(functions, file_lines, frozenset(generated) & frozenset(file_lines))
+
+
+def _coverlet_methods(cls: ET.Element, filename: str, language: str) -> list[ReportedMethod] | None:
+    """The methods of a coverlet (C#) class with their source methods, ``None`` for the
+    other languages or a class without per-method rates."""
+    adapter = detect_language_adapter(filename, language)
+    if adapter is None or adapter.name != "csharp":
+        return None
+    methods_el = cls.find("methods")
+    methods = methods_el.findall("method") if methods_el is not None else []
+    if not methods or any(method.get("line-rate") is None for method in methods):
+        return None
+    reported: list[ReportedMethod] = []
+    for method in methods:
+        line_rate, covered, total = _method_coverage(method)
+        owner, name, is_generated = csharp_source_method(
+            cls.get("name", ""), method.get("name", "<unknown>")
+        )
+        reported.append(
+            ReportedMethod(
+                owner=owner,
+                name=name,
+                parameters=csharp_parameters(method.get("signature")),
+                generated=is_generated,
+                first_line=_method_line(method),
+                line_rate=line_rate,
+                covered=covered,
+                total=total,
+                line_hits=_line_hits_from_element(method),
+            )
+        )
+    return reported
 
 
 def _report_source_root(source: str, xml_dir: Path) -> Path:

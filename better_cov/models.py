@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass
@@ -27,3 +27,6 @@ class CoverageReport:
 
     functions: list[FunctionCoverage]
     file_lines: dict[str, tuple[int, int]]
+    unique_line_files: frozenset[str] = field(default_factory=frozenset)
+    """Files whose functions may share lines (a field initializer in two constructors,
+    a lambda on its method's line): the raw coverage counts their ``file_lines``."""

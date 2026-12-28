@@ -1,0 +1,118 @@
+"""Names of compiler-generated methods and overloads (spec #147: AC-10, decision D-1)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from better_cov.cli import main
+from better_cov.parsers.method_names import (
+    JAVA_CONSTRUCTORS,
+    ReportedMethod,
+    csharp_parameters,
+    csharp_source_method,
+    java_parameters,
+    java_source_method,
+    merge_methods,
+)
+
+
+@pytest.mark.parametrize(
+    ("class_name", "method", "expected"),
+    [
+        ("Acme.Pricing/<ComputeAsync>d__2", "MoveNext", ("Pricing", "ComputeAsync", True)),
+        ("Acme.Batch/<<RunAsync>b__5_0>d", "MoveNext", ("Batch", "RunAsync", True)),
+        ("Acme.Batch", "<Run>g__Priced|4_1", ("Batch", "Run", True)),
+        ("Acme.Batch/<>c__DisplayClass1_0", "<Run>b__0", ("Batch", "Run", True)),
+        ("Acme.Batch", ".ctor", ("Batch", ".ctor", False)),
+        ("Acme.Outer/Inner", "Compute", ("Inner", "Compute", False)),
+    ],
+)
+def test_coverlet_generated_members_name_their_source_method(class_name, method, expected) -> None:
+    """A state machine, a lambda or a local function names the method it comes from."""
+    assert csharp_source_method(class_name, method) == expected
+
+
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [
+        ("lambda$total$0", ("total", True)),
+        ("lambda$new$1", ("<init>", True)),
+        ("lambda$static$0", ("<clinit>", True)),
+        ("compute", ("compute", False)),
+    ],
+)
+def test_jacoco_lambdas_name_their_enclosing_method(method, expected) -> None:
+    assert java_source_method(method) == expected
+
+
+def test_signatures_give_simple_parameter_types() -> None:
+    """Coverlet signatures and JVM descriptors both give readable simple types."""
+    assert csharp_parameters("(System.Int32,System.String[],System.Collections.Generic.List`1<System.Int32>)") == (
+        "int",
+        "string[]",
+        "List",
+    )
+    assert csharp_parameters("()") == ()
+    assert java_parameters("(I[Ljava/lang/String;Lcom/acme/Outer$Inner;J)V") == (
+        "int",
+        "String[]",
+        "Outer.Inner",
+        "long",
+    )
+
+
+def _method(name: str, parameters: tuple[str, ...], line: int, generated: bool = False) -> ReportedMethod:
+    return ReportedMethod("Pricing", name, parameters, generated, line, 1.0, 1, 1)
+
+
+def test_lambda_of_an_overloaded_method_joins_the_overload_written_before_it() -> None:
+    """With two ``total`` overloads, a lambda at line 25 counts in the one starting at
+    line 20, not in the one at line 10."""
+    functions = merge_methods(
+        "Pricing.java",
+        [
+            _method("total", ("int",), 10),
+            _method("total", ("int", "int"), 20),
+            _method("total", (), 25, generated=True),
+        ],
+        qualified=True,
+        constructors=JAVA_CONSTRUCTORS,
+    )
+
+    assert [(f.function, f.lines_total) for f in functions] == [
+        ("Pricing.total(int)", 1),
+        ("Pricing.total(int, int)", 2),
+    ]
+
+
+def test_relative_paths_use_the_project_dir(tmp_path, monkeypatch, capsys) -> None:
+    """D-2: with ``PROJECT_DIR``, a located file is named relative to it, wherever the
+    CLI runs."""
+    project = tmp_path / "project"
+    source = project / "src" / "Billing" / "Pricing.php"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "<?php\n\nnamespace App\\Billing;\n\nfinal class Pricing\n{\n"
+        "    public function rate(): int\n    {\n        return 1;\n    }\n}\n",
+        encoding="utf-8",
+    )
+    (project / "coverage.xml").write_text(
+        "<coverage><sources><source>/work/src</source></sources><packages><package><classes>"
+        '<class name="App\\Billing\\Pricing" filename="Billing/Pricing.php">'
+        '<methods><method name="rate" line-rate="1"><lines><line number="9" hits="1"/>'
+        '</lines></method></methods><lines><line number="9" hits="1"/></lines></class>'
+        "</classes></package></packages></coverage>",
+        encoding="utf-8",
+    )
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    assert main([str(project), "--language", "php", "--output", "out.json"]) == 0
+
+    data = json.loads((elsewhere / "out.json").read_text(encoding="utf-8"))
+    assert {item["file"] for item in data["functions"]} == {"src/Billing/Pricing.php"}
+    assert Path(data["files"][0]["file"]).as_posix() == "src/Billing/Pricing.php"
