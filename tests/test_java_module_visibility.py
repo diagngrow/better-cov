@@ -136,3 +136,54 @@ def test_an_edited_build_file_is_read_again(tmp_path) -> None:
     _pom(tmp_path, "app", ("com.acme:a", "com.acme:extra"))
 
     assert adapter.resolve_import("p.Pricing", importer, [in_a, in_b, importer], [tmp_path]) == in_a
+
+
+def _on_demand_usage(root: Path) -> tuple[Path, Path, Path]:
+    """``service-a`` uses ``Helper`` through ``import com.acme.util.*`` from ``shared``,
+    while an unrelated ``service-b`` declares ``com.acme.app.Helper``, the importer's package."""
+    _pom(root, "shared")
+    _pom(root, "service-b")
+    _pom(root, "service-a", ("com.acme:shared",))
+    importer = _write(
+        root / "service-a" / "src" / "main" / "java" / "com" / "acme" / "app" / "Main.java",
+        "package com.acme.app;\n\nimport com.acme.util.*;\n\n"
+        "public class Main {\n    Object helper = new Helper();\n}\n",
+    )
+    used = _write(
+        root / "shared" / "src" / "main" / "java" / "com" / "acme" / "util" / "Helper.java",
+        "package com.acme.util;\n\npublic class Helper {}\n",
+    )
+    homonym = _write(
+        root / "service-b" / "src" / "main" / "java" / "com" / "acme" / "app" / "Helper.java",
+        "package com.acme.app;\n\npublic class Helper {}\n",
+    )
+    return importer, used, homonym
+
+
+def test_implicit_usage_skips_a_same_package_class_of_an_invisible_module(tmp_path) -> None:
+    importer, used, homonym = _on_demand_usage(tmp_path)
+    files = [importer, used, homonym]
+    reference = "com.acme.app.Helper|com.acme.util.Helper"
+
+    assert _java_adapter().resolve_import(reference, importer, files, [tmp_path]) == used
+
+
+def test_implicit_usage_counts_for_the_class_javac_uses(tmp_path) -> None:
+    from better_cov.indicators.import_count import ImportCountIndicator
+
+    _, used, homonym = _on_demand_usage(tmp_path)
+
+    scores = ImportCountIndicator(language="java").compute([tmp_path])
+
+    assert scores.get(str(used)) == 1.0
+    assert str(homonym) not in scores
+
+
+def test_implicit_usage_without_a_visible_candidate_keeps_the_first_alternative(tmp_path) -> None:
+    importer, used, homonym = _on_demand_usage(tmp_path)
+    # ``service-a`` no longer depends on ``shared``: no alternative is visible, Java order wins.
+    _pom(tmp_path, "service-a")
+    files = [importer, used, homonym]
+    reference = "com.acme.app.Helper|com.acme.util.Helper"
+
+    assert _java_adapter().resolve_import(reference, importer, files, [tmp_path]) == homonym

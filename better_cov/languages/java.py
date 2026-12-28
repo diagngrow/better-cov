@@ -726,13 +726,19 @@ class JavaLanguageAdapter(LanguageAdapter):
         self._module_graph = None
         return index
 
+    def _visible(
+        self, candidates: tuple[Path, ...], importer: Path, source_files: list[Path]
+    ) -> tuple[Path, ...]:
+        """Keep the candidates the importer's module can see (empty outside any module)."""
+        if self._module_graph is None:
+            self._module_graph = _ModuleGraph(source_files, self._build_files)
+        return self._module_graph.visible(candidates, importer)
+
     def _pick(self, candidates: tuple[Path, ...], importer: Path, source_files: list[Path]) -> Path:
         """Pick among homonymous class files: visible modules first, then the nearest."""
         if len(candidates) == 1:
             return candidates[0]
-        if self._module_graph is None:
-            self._module_graph = _ModuleGraph(source_files, self._build_files)
-        visible = self._module_graph.visible(candidates, importer)
+        visible = self._visible(candidates, importer, source_files)
         return _nearest(visible or candidates, importer)
 
     @property
@@ -806,24 +812,34 @@ class JavaLanguageAdapter(LanguageAdapter):
         module can see (itself and its in-tree dependencies, transitively) are kept, and the
         one closest to the importer wins; without a visible one, every candidate competes.
         Classes outside the scanned files do not resolve. An implicit reference lists
-        alternatives separated by ``|``: the first one that resolves wins. A bare class
-        name (default package) resolves only to a file of the importer's directory.
+        alternatives separated by ``|``, tried in order: the first one with a candidate the
+        importer's module can see wins; only when none has one does the first alternative that
+        resolves at all win, so that a homonym in an unrelated module never shadows the class
+        javac really uses. A bare class name (default package) resolves only to a file of the
+        importer's directory.
         """
         if _ALTERNATIVES in module:
+            resolved: list[tuple[Path, ...]] = []
             for alternative in module.split(_ALTERNATIVES):
-                resolved = self.resolve_import(alternative, importer, source_files, source_dirs)
-                if resolved is not None:
-                    return resolved
-            return None
+                candidates = self._candidates(alternative, importer, source_files)
+                if not candidates:
+                    continue
+                visible = self._visible(candidates, importer, source_files)
+                if visible:
+                    return _nearest(visible, importer)
+                resolved.append(candidates)
+            return self._pick(resolved[0], importer, source_files) if resolved else None
+        candidates = self._candidates(module, importer, source_files)
+        return self._pick(candidates, importer, source_files) if candidates else None
+
+    def _candidates(self, module: str, importer: Path, source_files: list[Path]) -> tuple[Path, ...]:
+        """Return the class files that may declare one qualified class, before any choice."""
         parts = module.split(".")
         index = self._index(source_files)
         if len(parts) == 1:
             # A class of the default package: only a file of the importer's directory,
             # where the default package of its source root lives, can declare it.
-            candidates = tuple(
-                c for c in index.get(module + _JAVA_SUFFIX, ()) if c.parent == importer.parent
-            )
-            return self._pick(candidates, importer, source_files) if candidates else None
+            return tuple(c for c in index.get(module + _JAVA_SUFFIX, ()) if c.parent == importer.parent)
         for length in range(len(parts), 1, -1):
             candidates = index.get("/".join(parts[:length]) + _JAVA_SUFFIX)
             if candidates and length < len(parts):
@@ -831,5 +847,5 @@ class JavaLanguageAdapter(LanguageAdapter):
                 type_path = ".".join(parts[length - 1 :])
                 candidates = tuple(c for c in candidates if self._declares(c, type_path))
             if candidates:
-                return self._pick(candidates, importer, source_files)
-        return None
+                return candidates
+        return ()
