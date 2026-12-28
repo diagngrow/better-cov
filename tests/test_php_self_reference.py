@@ -1,4 +1,4 @@
-"""A PHP class naming itself is not its own importer (review of #147, round 2)."""
+"""A PHP class naming itself is not its own importer."""
 
 from __future__ import annotations
 

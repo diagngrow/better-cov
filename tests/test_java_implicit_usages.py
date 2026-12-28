@@ -172,3 +172,41 @@ def test_a_static_call_inside_a_field_access_still_counts(tmp_path) -> None:
     scores = _import_scores(tmp_path, [rates, teller])
 
     assert scores["Rates"] > 0
+
+
+def test_class_of_the_default_package_counts_without_import(tmp_path) -> None:
+    """AC-2: in the default package (no ``package`` line), ``Teller`` uses ``Bank`` of the
+    same directory without an import: ``Bank`` counts, ``Other`` stays at 0."""
+    bank = _write(
+        tmp_path / "Bank.java",
+        "public class Bank {\n    public int value() {\n        return 1;\n    }\n}\n",
+    )
+    other = _write(
+        tmp_path / "Other.java",
+        "public class Other {\n    public int value() {\n        return 1;\n    }\n}\n",
+    )
+    teller = _write(
+        tmp_path / "Teller.java",
+        "public class Teller {\n    private Bank bank;\n\n"
+        "    public int value() {\n        return 1;\n    }\n}\n",
+    )
+
+    scores = _import_scores(tmp_path, [bank, other, teller])
+
+    assert scores["Bank"] > 0
+    assert scores["Other"] == 0
+
+
+def test_bare_name_does_not_resolve_to_a_class_of_a_named_package(tmp_path) -> None:
+    """AC-2: a default-package ``Teller`` naming ``Bank`` does not count for
+    ``com.acme.core.Bank``, which it cannot see without an import."""
+    bank = _class(tmp_path, "com.acme.core", "Bank")
+    teller = _write(
+        tmp_path / "Teller.java",
+        "public class Teller {\n    private Bank bank;\n\n"
+        "    public int value() {\n        return 1;\n    }\n}\n",
+    )
+
+    scores = _import_scores(tmp_path, [bank, teller])
+
+    assert scores["Bank"] == 0

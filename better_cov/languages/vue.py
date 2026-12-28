@@ -33,9 +33,15 @@ _SCRIPT = re.compile(
 #: Opening and closing ``template`` tags, counted to find the end of the root template
 #: (``<template v-if>`` blocks nest inside it). Self-closing tags do not nest. Quoted
 #: attribute values are read whole, like in ``_SCRIPT``: ``v-if="a < b"`` stays one tag.
+#: HTML comments, interpolations and the other tags are matched too, then ignored: a
+#: commented-out ``<template>`` does not nest, while ``<!--`` written in an attribute
+#: value or in ``{{ ... }}`` is text, not a comment. An unclosed comment or interpolation
+#: runs to the end of the file (the scan stays linear).
 _TEMPLATE_TAG = re.compile(
-    r"<(?P<close>/?)template\b(?:[^<>\"'/]|\"[^\"]*\"|'[^']*'|/(?!>))*(?P<self>/?)>",
-    re.IGNORECASE,
+    r"(?P<skip><!--.*?(?:-->|\Z)|\{\{.*?(?:\}\}|\Z))"
+    r"|<(?P<close>/?)template\b(?:[^<>\"'/]|\"[^\"]*\"|'[^']*'|/(?!>))*(?P<self>/?)>"
+    r"|(?P<other><[a-z][^\s/<>\"']*(?:[\s/](?:[^<>\"']|\"[^\"]*\"|'[^']*')*)?>)",
+    re.DOTALL | re.IGNORECASE,
 )
 #: ``lang`` itself, not an attribute that merely ends with it (``data-lang``).
 _LANG = re.compile(r"""(?<![\w-])lang\s*=\s*["']?(?P<lang>[a-z]+)""", re.IGNORECASE)
@@ -96,6 +102,8 @@ def _template_end(source: str, start: int) -> int:
     ``start``, or the end of the file when it is never closed."""
     depth = 1
     for tag in _TEMPLATE_TAG.finditer(source, start):
+        if tag.group("skip") is not None or tag.group("other") is not None:
+            continue
         if tag.group("close"):
             depth -= 1
             if depth == 0:

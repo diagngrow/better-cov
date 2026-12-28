@@ -782,12 +782,13 @@ class JavaLanguageAdapter(LanguageAdapter):
         package = _package(root, data)
         simple, qualified, declared = _used_names(root, data)
         modules.extend(qualified)
-        packages = [package] if package else []
+        # The default package is written "": its classes are referenced by their bare name.
+        packages = [package]
         packages.extend(p for p in on_demand if p not in packages)
         for name in simple:
-            if name in imported or name in declared or not packages:
+            if name in imported or name in declared:
                 continue
-            modules.append(_ALTERNATIVES.join(f"{p}.{name}" for p in packages))
+            modules.append(_ALTERNATIVES.join(f"{p}.{name}" if p else name for p in packages))
         return [ImportReference(module) for module in dict.fromkeys(modules)]
 
     def resolve_import(
@@ -805,7 +806,8 @@ class JavaLanguageAdapter(LanguageAdapter):
         module can see (itself and its in-tree dependencies, transitively) are kept, and the
         one closest to the importer wins; without a visible one, every candidate competes.
         Classes outside the scanned files do not resolve. An implicit reference lists
-        alternatives separated by ``|``: the first one that resolves wins.
+        alternatives separated by ``|``: the first one that resolves wins. A bare class
+        name (default package) resolves only to a file of the importer's directory.
         """
         if _ALTERNATIVES in module:
             for alternative in module.split(_ALTERNATIVES):
@@ -815,6 +817,13 @@ class JavaLanguageAdapter(LanguageAdapter):
             return None
         parts = module.split(".")
         index = self._index(source_files)
+        if len(parts) == 1:
+            # A class of the default package: only a file of the importer's directory,
+            # where the default package of its source root lives, can declare it.
+            candidates = tuple(
+                c for c in index.get(module + _JAVA_SUFFIX, ()) if c.parent == importer.parent
+            )
+            return self._pick(candidates, importer, source_files) if candidates else None
         for length in range(len(parts), 1, -1):
             candidates = index.get("/".join(parts[:length]) + _JAVA_SUFFIX)
             if candidates and length < len(parts):

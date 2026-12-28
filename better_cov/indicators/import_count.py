@@ -24,6 +24,7 @@ from better_cov.languages.base import (
     ImportReference,
     LanguageAdapter,
     ScannedFiles,
+    forget_analyses,
     remember_analysis,
 )
 from better_cov.languages.registry import detect_language_adapter, get_language_adapters
@@ -235,6 +236,7 @@ class ImportCountIndicator(ImportanceIndicator):
                 known[path] = analysis
             results = [known[path] for path in distinct]
         analyses = dict(zip(distinct, results))
+        forget_analyses()
         for path, analysis in analyses.items():
             adapter = detect_language_adapter(path, self.language)
             if adapter is not None:

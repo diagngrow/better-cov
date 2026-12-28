@@ -1,5 +1,5 @@
 """Locating report entries: Windows paths, ``..`` segments and JaCoCo groups named
-after their artifactId (review of #147, round 2)."""
+after their artifactId."""
 
 from __future__ import annotations
 

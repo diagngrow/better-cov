@@ -151,15 +151,6 @@ def _extract_import_pairs_fallback(source: str) -> list[ImportReference]:
     return references
 
 
-def _extract_import_pairs(source: str) -> list[ImportReference]:
-    """Extract import references using the AST or line-based fallback."""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return _extract_import_pairs_fallback(source)
-    return _tree_imports(tree)
-
-
 _Extraction = tuple[tuple[FunctionRange, ...], tuple[ImportReference, ...]]
 #: Ranges and imports of recently parsed sources, by digest: a file is parsed once
 #: for both (the coverage report asks for its ranges after the scan asked for imports).
@@ -221,20 +212,6 @@ def _scan(tree: ast.AST) -> _Extraction:
         pending.extend((child, child_owner) for child in ast.iter_child_nodes(node))
     ranges.sort(key=lambda item: item.start)
     return tuple(ranges), tuple(references)
-
-
-def _tree_imports(tree: ast.AST) -> list[ImportReference]:
-    references: list[ImportReference] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            references.extend(ImportReference(alias.name) for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            module = node.module or ""
-            references.extend(
-                _from_import_reference(module, alias.name, node.level)
-                for alias in node.names
-            )
-    return references
 
 
 class PythonLanguageAdapter(LanguageAdapter):

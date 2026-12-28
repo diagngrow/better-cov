@@ -52,7 +52,7 @@ class FileAnalysis:
 
 
 _Signature = tuple[int, int]
-#: Analyses of the files of the last scans, by real path, adapter and suffix, with the
+#: Analyses of the files of the last scan, by real path, adapter and suffix, with the
 #: file's ``(mtime, size)``: the coverage report reuses them instead of reading and
 #: parsing the files again.
 _KNOWN_ANALYSES: dict[tuple[Path, str, str], tuple[_Signature, FileAnalysis]] = {}
@@ -64,6 +64,11 @@ def _file_signature(path: Path) -> _Signature | None:
     except OSError:
         return None
     return status.st_mtime_ns, status.st_size
+
+
+def forget_analyses() -> None:
+    """Drop the analyses kept by earlier scans: only the current scan's stay in memory."""
+    _KNOWN_ANALYSES.clear()
 
 
 def remember_analysis(path: Path, adapter: str, analysis: FileAnalysis) -> None:

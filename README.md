@@ -244,7 +244,7 @@ Files that are missing from the coverage report are neither listed nor ranked.
 
 Measured on one machine (10 CPUs, median of 5 interleaved runs, `scripts/benchmark.py`) on [element-plus](https://github.com/element-plus/element-plus) at commit `d2d7112f80b2dc1c2c6b5fb142ae45a726cac07a` (2,257 TypeScript, JavaScript and Vue files, a Cobertura report listing every line):
 
-| | Wall time | CPU time (user + system) | Peak memory |
+| | Wall time | CPU time (user + system) | Peak memory (largest process) |
 |---|---:|---:|---:|
 | 0.3.0 (does not analyse `.vue` files) | 17.3 s | 17.1 s | 125 MB |
 | 0.4.0, default (`--jobs 1`) | 4.4 s | 4.3 s | 94 MB |
@@ -252,12 +252,14 @@ Measured on one machine (10 CPUs, median of 5 interleaved runs, `scripts/benchma
 | 0.4.0, `--jobs 10` | 3.7 s | 6.3 s | 93 MB |
 | 0.4.0, warm `--cache-dir` | 3.6 s | 3.4 s | 94 MB |
 
+Peak memory is the peak RSS of the largest process: with `--jobs N`, each of the `N` workers uses about as much again, so the total footprint is higher.
+
 `--jobs` defaults to `1`: on a code base of a few hundred files, workers are slower than a single process and use several times its CPU time (191 files: 0.43 s with `--jobs 1`, 0.57 s with `--jobs 10`). Raise it only for large code bases, where it saves about 15 % of the wall time for more CPU time. A warm `--cache-dir` reads the stored analyses in the main process, without any worker.
 
 ## Known limits
 
 - Importance counts the files that use a file, read statically: dynamic uses (reflection, dependency-injection containers configured by strings, `new $class` in PHP, `Class.forName` in Java) are not seen.
-- Java usages without an import are found by name: a static access is recognised when the name starts with an upper-case letter (`Rates.rate()`), and a class with the same simple name as a class of the file's package resolves to that package, as `javac` would. Names written only in comments or Javadoc do not count.
+- Java usages without an import are found by name: a static access is recognised when the name starts with an upper-case letter (`Rates.rate()`), and a class with the same simple name as a class of the file's package resolves to that package, as `javac` would. In the default package (no `package` line), a class used without an import is looked for in the importer's directory only. Names written only in comments or Javadoc do not count.
 - PHP names written only in docblocks (`@param Money $amount`) do not count; a `composer.json` outside `--source-dirs` and their parents is not read.
 - The coverage of a merged JaCoCo method (a method and its lambdas) adds the methods' line counters; a lambda written on the same line as its enclosing code counts that line twice for that method, never for the file or the raw coverage.
 - Module visibility in multi-module Java builds is an approximation of the build classpath (see above).

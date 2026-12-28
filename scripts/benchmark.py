@@ -4,8 +4,8 @@
 Each variant is a command line that runs better-cov (an installed version, another
 virtual environment, ``uvx --from better-cov==0.3.0 better-cov``...). For every
 repository, the variants run in turn ``--repeat`` times, each in a fresh process; the
-median wall time, user and system CPU time and peak memory (RSS of the child
-processes) of each variant are printed as a Markdown table. A variant whose label
+median wall time, user and system CPU time and peak memory (peak RSS of the largest
+child process, not the sum of the ``--jobs`` workers) of each variant are printed as a Markdown table. A variant whose label
 contains ``cache`` uses its own directory below ``--cache-dir``, emptied before each run
 when the label also contains ``cold``; a ``warm`` one is filled by its first run. Repositories are named by their main language and
 their number of source files only: the table can be published without naming them.

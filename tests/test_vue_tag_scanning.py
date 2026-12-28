@@ -71,3 +71,32 @@ def test_a_less_than_sign_in_a_nested_template_attribute_keeps_the_root_open() -
 
     assert [script.lang for script in scripts] == ["ts"]
     assert scripts[0].source.splitlines()[5] == "function run(): number {"
+
+
+@pytest.mark.parametrize(
+    "comment",
+    [
+        '<!-- <template v-if="old"> removed -->',
+        "<!-- </template> -->",
+        "<!--\n    <template #header>\n  -->",
+    ],
+)
+def test_a_commented_out_template_tag_inside_the_template_keeps_the_script(comment: str) -> None:
+    """A ``<template>`` or ``</template>`` tag inside an HTML comment of the root template
+    does not move its end: the ``<script setup>`` after it is still read (AC-1)."""
+    source = (
+        "<template>\n"
+        "  <div>\n"
+        f"    {comment}\n"
+        "    <p>hi</p>\n"
+        "  </div>\n"
+        "</template>\n"
+        '<script setup lang="ts">\n'
+        "function f() { return 1 }\n"
+        "</script>\n"
+    )
+
+    scripts = extract_scripts(source)
+
+    assert [script.lang for script in scripts] == ["ts"]
+    assert "function f() { return 1 }" in scripts[0].source.splitlines()
