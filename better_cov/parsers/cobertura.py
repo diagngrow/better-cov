@@ -400,13 +400,14 @@ def parse_coverage_report(
 
     xml_dir = path.parent
     scanned_roots = [Path(item).resolve() for item in source_roots] if source_roots else [xml_dir]
-    namer = DisplayPaths(Path(base_dir) if base_dir is not None else Path.cwd(), scanned_roots)
+    base = Path(base_dir) if base_dir is not None else Path.cwd()
+    namer = DisplayPaths(base, scanned_roots)
     streamed = _stream_cobertura(path)
     first = next(streamed)
     if isinstance(first, ET.Element) and first.tag == "report":
         streamed.close()
         root = ET.parse(path).getroot()
-        return parse_jacoco_report(root, ReportFileLocator([], scanned_roots), namer)
+        return parse_jacoco_report(root, ReportFileLocator([], scanned_roots, base), namer)
     reader = _ClassReader(language, xml_dir, scanned_roots, namer)
     try:
         for item in streamed:

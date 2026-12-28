@@ -142,6 +142,7 @@ def source_file_index(
 
 
 _REPORT_SEARCH_IGNORED = frozenset({".git", ".venv", "node_modules", "vendor", "bin", "obj"})
+_BUILD_FILES = ("pom.xml", "build.gradle", "build.gradle.kts")
 
 
 def _path_parts(path: str) -> tuple[str, ...]:
@@ -159,9 +160,8 @@ class ReportFileLocator:
     and a relative one with ``..`` the segments after its last ``..``. Among those files,
     the one sharing the longest path suffix with ``<source>/<filename>`` (or ``filename``
     alone) wins; ``None`` when no file matches or when two match equally well. ``module``,
-    when given, keeps the files having it among their directories below the source root
-    holding them (a JaCoCo ``<group>``), never among the directories above that root.
-    When no file has it (a group named after its artifactId), the group falls back to
+    when given, keeps the files of that JaCoCo ``<group>`` (see ``_owner``). When no file
+    belongs to it (a group named after its artifactId), the group falls back to
     the files outside the directories of the report's other groups, but only when no
     other group holds the same relative path: otherwise nothing is located, so that one
     module's coverage is never added to another module's file. The roots
@@ -169,11 +169,16 @@ class ReportFileLocator:
     directories.
     """
 
-    def __init__(self, report_sources: list[str], source_roots: list[Path]) -> None:
+    def __init__(
+        self, report_sources: list[str], source_roots: list[Path], base: Path | None = None
+    ) -> None:
         self._report_sources = list(report_sources)
         self._source_roots = list(source_roots)
+        self._base = (base if base is not None else Path.cwd()).expanduser().resolve()
+        roots = [str(root.expanduser().resolve()) for root in self._source_roots]
+        self._anchor = Path(os.path.commonpath(roots)) if roots else None
         self._index: dict[str, tuple[Path, ...]] | None = None
-        self._below_root: dict[Path, tuple[str, tuple[str, ...]]] = {}
+        self._modules: dict[Path, bool] = {}
 
     def locate(
         self,
@@ -201,7 +206,8 @@ class ReportFileLocator:
             if _common_suffix_length(candidate.parts, own) >= required
         ]
         if module is not None:
-            in_module = self._in_group(candidates, module)
+            owners = self._owners(candidates, {module, *other_groups})
+            in_module = [c for c in candidates if owners[c] == module]
             if in_module:
                 candidates = in_module
             elif shared:
@@ -212,8 +218,7 @@ class ReportFileLocator:
                 # A ``<group>`` named after the artifactId (``acme-billing`` for
                 # ``billing/``) is no directory: the search keeps every file outside
                 # the directories of the report's other groups.
-                excluded = {c for g in other_groups for c in self._in_group(candidates, g)}
-                candidates = [c for c in candidates if c not in excluded]
+                candidates = [c for c in candidates if owners[c] is None]
         best: list[Path] = []
         best_length = 0
         for candidate in candidates:
@@ -224,15 +229,58 @@ class ReportFileLocator:
                 best.append(candidate)
         return best[0] if len(best) == 1 else None
 
-    def _in_group(self, candidates: list[Path], group: str) -> list[Path]:
-        """Candidates in the directory ``group``, looked for below the source root holding
-        each file, never above it: a checkout in ``/app`` or ``.../<repo>/<repo>`` named
-        like a module says nothing about its files. Only when no candidate has it below
-        its root does a root named ``group`` itself count (``--source-dirs service-a``)."""
-        below = [c for c in candidates if group in self._below_root.get(c, ("", c.parts))[1][:-1]]
-        if below:
-            return below
-        return [c for c in candidates if self._below_root.get(c, ("", ()))[0] == group]
+    def _owners(self, candidates: list[Path], groups: set[str]) -> dict[Path, str | None]:
+        """The ``<group>`` each candidate belongs to, ``None`` for none of ``groups``.
+
+        A group is a directory of the file's path relative to the repository (``base``)
+        when the file is below it, else relative to the common ancestor of the source
+        roots; the outermost such directory wins, since modules hold packages and not the
+        reverse. Directories above the repository never count: a checkout in ``/app`` or
+        ``.../<repo>/<repo>`` named like a module says nothing about its files.
+
+        Outside the repository, when no candidate has a group directory below that
+        ancestor (``--source-dirs /abs/service-a/src/main/java``), the ancestor and the
+        directories above it count, nearest first, up to the first module directory (one
+        holding a build file): the nearest directory named like a group then decides.
+        """
+        below = {candidate: self._below(candidate) for candidate in candidates}
+        owners: dict[Path, str | None] = {
+            candidate: next((part for part in parts if part in groups), None)
+            for candidate, parts in below.items()
+        }
+        if any(owner is not None for owner in owners.values()):
+            return owners
+        for candidate in candidates:
+            if self._anchor is not None and not candidate.is_relative_to(self._base):
+                owners[candidate] = self._owner_above(candidate, groups)
+        return owners
+
+    def _below(self, candidate: Path) -> tuple[str, ...]:
+        """The directories of ``candidate`` below the repository, or below the common
+        ancestor of the source roots for a file outside the repository."""
+        for anchor in (self._base, self._anchor):
+            if anchor is not None and candidate.is_relative_to(anchor):
+                return candidate.relative_to(anchor).parts[:-1]
+        return ()
+
+    def _owner_above(self, candidate: Path, groups: set[str]) -> str | None:
+        """The group named by the source roots' common ancestor or a directory above it,
+        nearest first, stopping at the first module directory."""
+        assert self._anchor is not None
+        directory = self._anchor if candidate.is_relative_to(self._anchor) else candidate.parent
+        for current in (directory, *directory.parents):
+            if current.name in groups:
+                return current.name
+            if self._is_module(current):
+                return None
+        return None
+
+    def _is_module(self, directory: Path) -> bool:
+        if directory not in self._modules:
+            self._modules[directory] = any(
+                (directory / name).is_file() for name in _BUILD_FILES
+            )
+        return self._modules[directory]
 
     def _files_by_name(self) -> dict[str, tuple[Path, ...]]:
         if self._index is None:
@@ -240,27 +288,14 @@ class ReportFileLocator:
             for root in self._source_roots:
                 if not root.is_dir():
                     continue
-                resolved_root = root.resolve()
                 for current, directories, names in os.walk(root):
                     directories[:] = [
                         name for name in directories if name not in _REPORT_SEARCH_IGNORED
                     ]
                     for name in names:
-                        path = Path(current, name).resolve()
-                        index.setdefault(name, []).append(path)
-                        self._remember_below_root(path, resolved_root)
+                        index.setdefault(name, []).append(Path(current, name).resolve())
             self._index = {name: tuple(paths) for name, paths in index.items()}
         return self._index
-
-    def _remember_below_root(self, path: Path, root: Path) -> None:
-        """Keep the root's name and the longest path of ``path`` below a root (the
-        outermost root when roots are nested: no module directory between them is lost)."""
-        try:
-            below = path.relative_to(root).parts
-        except ValueError:  # a symbolic link leading outside the root
-            below = path.parts
-        if len(below) > len(self._below_root.get(path, ("", ()))[1]):
-            self._below_root[path] = (root.name, below)
 
 
 def locate_report_file(
