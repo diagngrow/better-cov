@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -154,8 +154,11 @@ class ReportFileLocator:
     and a relative one with ``..`` the segments after its last ``..``. Among those files,
     the one sharing the longest path suffix with ``<source>/<filename>`` (or ``filename``
     alone) wins; ``None`` when no file matches or when two match equally well. ``module``,
-    when given, keeps the files having it among their directories (a JaCoCo ``<group>``),
-    unless no file has it (a group named after its artifactId). The roots
+    when given, keeps the files having it among their directories (a JaCoCo ``<group>``).
+    When no file has it (a group named after its artifactId), the group falls back to
+    the files outside the directories of the report's other groups, but only when no
+    other group holds the same relative path: otherwise nothing is located, so that one
+    module's coverage is never added to another module's file. The roots
     are indexed by file name once, on first use, without descending into ignored
     directories.
     """
@@ -165,8 +168,19 @@ class ReportFileLocator:
         self._source_roots = list(source_roots)
         self._index: dict[str, tuple[Path, ...]] | None = None
 
-    def locate(self, filename: str, module: str | None = None) -> Path | None:
-        """Return the scanned file matching a report entry, if exactly one does."""
+    def locate(
+        self,
+        filename: str,
+        module: str | None = None,
+        *,
+        other_groups: Collection[str] = (),
+        shared: bool = False,
+    ) -> Path | None:
+        """Return the scanned file matching a report entry, if exactly one does.
+
+        ``other_groups`` names the report's other ``<group>``s and ``shared`` tells
+        whether one of them holds the same relative path (see the class docstring).
+        """
         own = _path_parts(filename)
         wanted = [_path_parts(f"{source}/{filename}") for source in self._report_sources]
         wanted.append(own)
@@ -181,9 +195,19 @@ class ReportFileLocator:
         ]
         if module is not None:
             in_module = [c for c in candidates if module in c.parts[:-1]]
-            # A ``<group>`` named after the artifactId (``acme-billing`` for ``billing/``)
-            # is no directory: the group then does not narrow the search.
-            candidates = in_module or candidates
+            if in_module:
+                candidates = in_module
+            elif shared:
+                # Another group holds the same path: no scanned file can be told apart
+                # as this group's own, whose entry keeps ``<group>/<path>``.
+                candidates = []
+            else:
+                # A ``<group>`` named after the artifactId (``acme-billing`` for
+                # ``billing/``) is no directory: the search keeps every file outside
+                # the directories of the report's other groups.
+                candidates = [
+                    c for c in candidates if not any(g in c.parts[:-1] for g in other_groups)
+                ]
         best: list[Path] = []
         best_length = 0
         for candidate in candidates:

@@ -23,6 +23,7 @@ from better_cov.parsers.method_names import (
     CSHARP_CONSTRUCTORS,
     ReportedMethod,
     csharp_parameters,
+    csharp_qualified_owner,
     csharp_source_method,
     merge_methods,
 )
@@ -551,6 +552,7 @@ def _coverlet_methods(cls: ET.Element, filename: str, language: str) -> list[Rep
                 covered=covered,
                 total=total,
                 line_hits=_line_hits_from_element(method),
+                qualified_owner=csharp_qualified_owner(cls.get("name", "")),
             )
         )
     return reported

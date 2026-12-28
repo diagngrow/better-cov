@@ -13,7 +13,9 @@ counts every line once, gives ``file_lines``.
 
 An aggregated report (``jacoco:report-aggregate``) holds one ``<group>`` per module, and
 two modules may hold the same package and file name: a grouped file is located in the
-module named by its group, else named ``<group>/<package>/<file>``.
+module named by its group, else named ``<group>/<package>/<file>``. A group named after
+its artifactId (no such directory) is located without it only when no other group holds
+the same package and file name.
 """
 
 from __future__ import annotations
@@ -68,22 +70,55 @@ def _packages(element: ET.Element, groups: tuple[str, ...] = ()) -> Iterator[tup
             yield from _packages(child, (*groups, child.get("name", "")))
 
 
-class _FileNamer:
-    """Report path of a source file, located among the scanned files in a group."""
+def _relative_path(package_name: str, source: str) -> str:
+    return f"{package_name}/{source}" if package_name else source
 
-    def __init__(self, locator: ReportFileLocator | None, display: DisplayPaths | None) -> None:
+
+class _FileNamer:
+    """Report path of a source file, located among the scanned files in a group.
+
+    A group matching no directory only falls back to the ungrouped search when no other
+    group of the report holds the same relative path (see ``ReportFileLocator``).
+    """
+
+    def __init__(
+        self,
+        locator: ReportFileLocator | None,
+        display: DisplayPaths | None,
+        root: ET.Element | None = None,
+    ) -> None:
         self._locator = locator
         self._display = display
         self._names: dict[tuple[tuple[str, ...], str], str] = {}
+        self._groups_by_path: dict[str, set[str]] = {}
+        self._group_names: set[str] = set()
+        if root is not None:
+            for groups, package in _packages(root):
+                if not groups or not groups[-1]:
+                    continue
+                self._group_names.add(groups[-1])
+                package_name = package.get("name", "").strip("/")
+                sources = {s.get("name") for s in package.findall("sourcefile")}
+                sources.update(_source_name(cls) for cls in package.findall("class"))
+                for source in sources:
+                    if source:
+                        relative = _relative_path(package_name, source)
+                        self._groups_by_path.setdefault(relative, set()).add(groups[-1])
 
     def name(self, groups: tuple[str, ...], package_name: str, source: str) -> str:
-        relative = f"{package_name}/{source}" if package_name else source
+        relative = _relative_path(package_name, source)
         key = (groups, relative)
         if key not in self._names:
             located = None
             if self._locator is not None:
                 module = groups[-1] if groups and groups[-1] else None
-                located = self._locator.locate(relative, module=module)
+                holders = self._groups_by_path.get(relative, set())
+                located = self._locator.locate(
+                    relative,
+                    module=module,
+                    other_groups=self._group_names - {module} if module else (),
+                    shared=bool(holders - {module}) if module else False,
+                )
             if located is not None and self._display is not None:
                 self._names[key] = self._display.name(located)
             else:
@@ -105,7 +140,7 @@ def parse_jacoco_report(
 
     ``locator`` and ``display`` name the files of a grouped (multi-module) report.
     """
-    namer = _FileNamer(locator, display)
+    namer = _FileNamer(locator, display, root)
     file_lines: dict[str, tuple[int, int]] = {}
     for groups, package in _packages(root):
         package_name = package.get("name", "").strip("/")

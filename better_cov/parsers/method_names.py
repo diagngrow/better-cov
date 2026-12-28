@@ -77,6 +77,14 @@ class ReportedMethod:
     total: int
     line_hits: dict[int, int] = field(default_factory=dict)
     """Hits per line when the report lists them (Cobertura), empty otherwise."""
+    qualified_owner: str = ""
+    """Full class name, namespace included (``Acme.A.Job``), when ``owner`` may not
+    tell two classes of a file apart (C#); empty: ``owner`` is enough."""
+
+    @property
+    def key(self) -> str:
+        """The class this method belongs to, as precisely as the report tells it."""
+        return self.qualified_owner or self.owner
 
 
 def _split_top_level(text: str) -> list[str]:
@@ -171,6 +179,14 @@ def csharp_source_method(class_name: str, method: str) -> tuple[str, str, bool]:
     return owner, method, False
 
 
+def csharp_qualified_owner(class_name: str) -> str:
+    """Full name of a coverlet class, generated segments dropped:
+    ``Acme.A/Item/<>c`` → ``Acme.A.Item``."""
+    segments = class_name.replace("+", "/").split("/")
+    real = [segment for segment in segments if not segment.startswith("<")]
+    return ".".join(real) if real else class_name
+
+
 def java_source_method(method: str) -> tuple[str, bool]:
     """Return ``(source method, generated)``: ``lambda$total$0`` → ``("total", True)``."""
     found = _JAVA_LAMBDA.match(method)
@@ -228,14 +244,14 @@ def merge_methods(
     sources: dict[tuple[str, str], list[ReportedMethod]] = {}
     for method in methods:
         if not method.generated:
-            sources.setdefault((method.owner, method.name), []).append(method)
+            sources.setdefault((method.key, method.name), []).append(method)
 
     members: dict[int, list[ReportedMethod]] = {}
     heads: list[ReportedMethod] = []
     for method in methods:
         head = method
         if method.generated:
-            head = _attach(method, sources.get((method.owner, method.name), [])) or method
+            head = _attach(method, sources.get((method.key, method.name), [])) or method
         if id(head) not in members:
             members[id(head)] = []
             heads.append(head)
@@ -244,12 +260,17 @@ def merge_methods(
     # A bare name (coverlet) shared by two classes of the file is qualified with its
     # class: ``A.Run`` and ``B.Run`` stay two functions.
     owners_by_name: dict[str, set[str]] = {}
+    # Two classes of one short name (``A.Job`` and ``B.Job`` in two namespaces of a
+    # file) are displayed with their full name; any other keeps its short name.
+    keys_by_owner: dict[str, set[str]] = {}
     for head in heads:
-        owners_by_name.setdefault(head.name, set()).add(head.owner)
+        owners_by_name.setdefault(head.name, set()).add(head.key)
+        keys_by_owner.setdefault(head.owner, set()).add(head.key)
 
     named: dict[str, list[ReportedMethod]] = {}
     for head in heads:
-        overloads = {m.parameters for m in sources.get((head.owner, head.name), [])}
+        overloads = {m.parameters for m in sources.get((head.key, head.name), [])}
+        owner = head.key if len(keys_by_owner[head.owner]) > 1 else head.owner
         if head.name in constructors:
             display, always_qualified = head.owner.rsplit(".", 1)[-1], True
         elif head.name in _STATIC_INITIALIZERS:
@@ -258,9 +279,9 @@ def merge_methods(
             display = head.name
             always_qualified = qualified or len(owners_by_name[head.name]) > 1
         if len(overloads) > 1:
-            name = f"{head.owner}.{display}({', '.join(head.parameters)})"
+            name = f"{owner}.{display}({', '.join(head.parameters)})"
         else:
-            name = f"{head.owner}.{display}" if always_qualified else display
+            name = f"{owner}.{display}" if always_qualified else display
         named.setdefault(name, []).extend(members[id(head)])
 
     results: list[FunctionCoverage] = []
