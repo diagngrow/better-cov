@@ -19,7 +19,7 @@ weighted_score = Σ(line_rate_i × importance_i) / Σ(importance_i)
 1. Parses a Cobertura XML coverage report (or a JaCoCo XML report for Java).
 2. Extracts function-level coverage from report methods or source ranges.
 3. Uses Python's AST, or Tree-sitter for JavaScript, TypeScript, Vue, Java, PHP, and C#.
-4. Counts resolved runtime imports and re-exports across source files. For Java, PHP, C#, and Vue components, importing a class or a component counts for its whole file.
+4. Counts resolved runtime imports and re-exports across source files. For Java, PHP, C#, and Vue components, using a class or a component counts for its whole file — through an import, and in Java, PHP and C# also without one (same package or namespace, fully qualified name, Java `import a.b.*`).
 5. Computes a weighted score, prints it, and exports JSON (and optionally Markdown), including the files that form the **untested core** of the code base.
 
 `better-cov` accepts **Cobertura XML**, plus **JaCoCo XML** for Java. LCOV, Clover, and tool-specific JSON formats are not supported.
@@ -119,11 +119,17 @@ better-cov --coverage-xml target/site/jacoco/jacoco.xml --source-dirs src/main/j
 better-cov --coverage-xml build/reports/jacoco/test/jacocoTestReport.xml --source-dirs src/main/java --language java
 ```
 
+Classes used without an import count too: a class of the same package, a fully qualified name (`new com.acme.core.Bank()`), or a class of a package imported on demand (`import com.acme.core.*;`, the file's own package winning, as in Java). JaCoCo lambdas (`lambda$total$0`) count in their enclosing method; overloads are named `Pricing.round(int)` and `Pricing.round(int, int)`, constructors after their class (`Cart.Cart`, `Cart.Cart(int)`), static initializers `Cart.static`. The raw coverage of a file whose methods share a line (a field initializer run by two constructors) uses the report's own counter for the file, so each line counts once.
+
+An aggregated report (`jacoco:report-aggregate`) writes one `<group>` per module: two modules holding the same package and file name stay two files, each named by the module's source file (`service-a/src/main/java/...`). Outside groups, files keep the report's package paths (`com/acme/Pricing.java`).
+
 In multi-module builds, pass the project root (or every `src/main/java`) as `--source-dirs`. When several modules declare the same class, an import resolves to the copy that the importer's module can see (itself or the in-tree modules it depends on, transitively, read from `pom.xml` `<dependencies>` or Gradle `project(':x')` / `projects.x` references); Maven modules listed in an aggregator's `<modules>` count even without scanned `.java` files, and literal Gradle paths match exactly while `projects.x` accessors ignore case, `-` and `_`; among visible copies the copy nearest to the importer wins. When no build file applies, or when none of the copies is visible from the importer's module, every copy competes again and the nearest one wins. Dependencies inherited from a parent `pom.xml`, `<dependencyManagement>`, profiles and version catalogs are not read. Gradle references are not filtered by configuration or usage: any `project(':x')` or `projects.x` in a build file counts as a dependency, even one used only in a task. Likewise, Maven `<scope>` and `<optional>` are ignored and every in-tree dependency is followed transitively; a `<module>` naming another POM file (`mid/alternate.xml`) is read through `mid/pom.xml`; and only `${project.groupId}`, `${pom.groupId}`, `${groupId}` and `${project.parent.groupId}` are expanded in a dependency's group (other properties stay literal). A Gradle module is a directory with its own `build.gradle(.kts)`, and a Maven module without scanned sources is known only when a discovered aggregator lists it in `<modules>`. The computed visibility is therefore an approximation of the build classpath: a missed dependency can leave the right copy invisible, in which case the nearest visible copy wins, and all copies compete again only when none is visible from the importer's module.
 
 ### PHP with PHPUnit
 
-PHPUnit 9.4 and later write Cobertura directly (Xdebug or PCOV must be enabled). Imports are resolved with the PSR-4 rules (`autoload` and `autoload-dev`) of `composer.json`:
+PHPUnit 9.4 and later write Cobertura directly (Xdebug or PCOV must be enabled). Imports are resolved with the PSR-4 rules (`autoload` and `autoload-dev`) of every `composer.json` found under `--source-dirs` and in their parent directories (`vendor/`, `node_modules/` and `.git/` excluded), so a monorepo package can use a class another package declares. When several rules match a class, only those whose target file exists compete; the longest prefix wins, then the `composer.json` of the importing file or of its nearest parent directory, then the shallowest one, then the alphabetical path — never the order in which the disk lists files.
+
+A class counts even without `use`: a class of the same namespace, a fully qualified name (`new \App\Billing\Money()`), a name relative to the namespace or to an imported alias (`Curl\Util::execute()`), and a trait pulled into a class body (`use Loggable;`). Type hints, `new`, `extends`, `implements`, static calls, `instanceof`, `catch` and attributes are read; `self`, `static`, `parent` and scalar types are not classes.
 
 ```bash
 XDEBUG_MODE=coverage vendor/bin/phpunit --coverage-cobertura coverage.xml
@@ -137,7 +143,9 @@ dotnet test --collect:"XPlat Code Coverage" --results-directory coverage
 better-cov --coverage-xml coverage/<run-id>/coverage.cobertura.xml --source-dirs src --language csharp
 ```
 
-For PHP and C#, report paths written inside a container (for example `/work/src/...`) are matched to the files found under `--source-dirs`.
+Methods written by the compiler are attached to the method of the source code: the `MoveNext` of an `async` or iterator method (`<ComputeAsync>d__2`), lambdas (`<Run>b__1_0`, async ones included) and local functions (`<Run>g__Priced|4_1`), their lines merged. A method keeps its name when it is unique in its class; overloads are named `Pricing.Round(int)` and `Pricing.Round(int, int)`, constructors after their class (`Batch.Batch`), static constructors `Batch.static`.
+
+For PHP and C#, report paths written inside a container (for example `/work/src/...`) are matched to the files found under `--source-dirs` by their path: a scanned file describes a report entry only when its path ends with every directory and the name of the entry (`Api/Program.cs` is never attached to `Worker/Program.cs`). Those files are named in the JSON relative to the current directory, or to `PROJECT_DIR` when it is given; a file outside it is named relative to the parent of its source directory, and a file outside both keeps its full path.
 
 ## CLI reference
 
@@ -163,8 +171,10 @@ usage: better_cov [-h] [--coverage-xml PATH] [--source-dirs DIR [DIR ...]]
 | `--top-n` | `10` | Number of functions shown in console and Markdown reports |
 | `--jobs` | number of CPUs | Source files analysed in parallel; the result is identical whatever the value |
 | `--cache-dir` | — | Reuse per-file analyses between runs (e.g. in CI); modified files are analysed again. Nothing is written without it |
-| `--untested-core-percentile` | `0.9` | Importance percentile from which a file belongs to the core of the code base |
-| `--untested-core-coverage` | `0.5` | A core file whose coverage is below this rate is flagged as untested core |
+| `--untested-core-percentile` | `0.9` | Importance percentile (0 to 1) from which a file belongs to the core of the code base |
+| `--untested-core-coverage` | `0.5` | A core file whose coverage (0 to 1) is below this rate is flagged as untested core |
+
+Both thresholds must be numbers between 0 and 1: anything else (`1.5`, `-1`, `nan`) stops the CLI with exit code 2. The thresholds applied are written in the `config` of the JSON export.
 
 Language selection maps to these extensions:
 
@@ -223,12 +233,20 @@ The console report shows weighted and raw coverage plus the most important funct
 
 `better_cov.json` also lists, under `files`, every file of the coverage report with:
 
-- `importance_percentile`: the file's rank by importance, from 0 to 1. A file's importance is the sum of its functions' raw importances (not directly its number of importers); the percentile is the number of report files strictly less important divided by `n - 1`, where `n` is the number of report files (`0` when the report has a single file). Equally important files share the same value, so the top file reaches `1` only when no other file ties with it;
+- `importance_percentile`: the file's rank by importance, from 0 to 1. A file's importance is the importance of the file itself (the imports of the whole file), or the highest importance of its functions — never a sum, so it does not grow with the number of methods. The percentile is the number of report files strictly less important divided by `n - 1`, where `n` is the number of report files: equally important files share the value of the bottom of their group, so a large group of equal files below the top is not flagged as a whole, while the files tied at the top, and a file alone in the report, are at `1`;
 - `line_rate`, `lines_covered`, `lines_total`: the file's coverage;
-- `untested_core`: `true` when the file is at or above `--untested-core-percentile` and covered below `--untested-core-coverage`;
+- `untested_core`: `true` when the file is used (importance above 0), at or above `--untested-core-percentile` and covered below `--untested-core-coverage`; a file nobody uses is never part of the untested core;
 - `uncovered_functions`: its functions with no covered line, from the most to the least imported.
 
 Files that are missing from the coverage report are neither listed nor ranked.
+
+## Known limits
+
+- Importance counts the files that use a file, read statically: dynamic uses (reflection, dependency-injection containers configured by strings, `new $class` in PHP, `Class.forName` in Java) are not seen.
+- Java usages without an import are found by name: a static access is recognised when the name starts with an upper-case letter (`Rates.rate()`), and a class with the same simple name as a class of the file's package resolves to that package, as `javac` would. Names written only in comments or Javadoc do not count.
+- PHP names written only in docblocks (`@param Money $amount`) do not count; a `composer.json` outside `--source-dirs` and their parents is not read.
+- The coverage of a merged JaCoCo method (a method and its lambdas) adds the methods' line counters; a lambda written on the same line as its enclosing code counts that line twice for that method, never for the file or the raw coverage.
+- Module visibility in multi-module Java builds is an approximation of the build classpath (see above).
 
 ## Project structure
 
@@ -247,7 +265,9 @@ better_cov/
 │   └── csharp.py            # Tree-sitter C# adapter (types resolved across namespaces)
 ├── parsers/
 │   ├── cobertura.py         # Cobertura parser (dispatches JaCoCo reports)
-│   └── jacoco.py            # JaCoCo XML parser
+│   ├── jacoco.py            # JaCoCo XML parser (aggregated <group> reports included)
+│   ├── method_names.py      # Compiler-generated members, overloads and constructors
+│   └── paths.py             # Names of located files in the JSON export
 ├── cache.py                 # Optional on-disk reuse of per-file analyses
 ├── indicators/
 │   ├── base.py              # ImportanceIndicator abstract interface

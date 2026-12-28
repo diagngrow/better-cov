@@ -2,7 +2,7 @@
 
 ## Project overview
 
-`better-cov` is a Python CLI that computes function-level coverage weighted by source-level import importance. It consumes Cobertura XML (and JaCoCo XML for Java) and supports Python (`.py`), JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`), Vue components (`.vue`, read by the JavaScript and TypeScript adapters), Java (`.java`), PHP (`.php`), and C# (`.cs`). Python analysis uses the standard-library AST; the other languages use Tree-sitter. Java, PHP, C#, and Vue component imports count at file level. The CLI prints a terminal report and can export JSON or Markdown.
+`better-cov` is a Python CLI that computes function-level coverage weighted by source-level import importance. It consumes Cobertura XML (and JaCoCo XML for Java) and supports Python (`.py`), JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), TypeScript (`.ts`, `.tsx`, `.mts`, `.cts`), Vue components (`.vue`, read by the JavaScript and TypeScript adapters), Java (`.java`), PHP (`.php`), and C# (`.cs`). Python analysis uses the standard-library AST; the other languages use Tree-sitter. Java, PHP, C#, and Vue component imports count at file level; in Java, PHP, and C#, classes used without an import (same package or namespace, fully qualified names) count too. The CLI prints a terminal report and can export JSON or Markdown.
 
 ## Environment
 
@@ -24,9 +24,12 @@
 - `better_cov/languages/typescript_config.py`: JSONC `tsconfig.json`/`jsconfig.json`, `baseUrl`, `paths`, local `extends`, and project-reference resolution.
 - `better_cov/languages/vue.py`: `<script>`/`<script setup>` extraction for `.vue` files, keeping their line numbers.
 - `better_cov/languages/java.py`, `php.py`, `csharp.py`: Tree-sitter adapters; PHP resolves through Composer PSR-4 rules, C# through an index of type declarations.
-- `better_cov/parsers/jacoco.py`: JaCoCo XML parser, dispatched by `parsers/cobertura.py` when the root element is `<report>`.
-- `better_cov/cache.py`: optional on-disk reuse of per-file analyses (`--cache-dir`).
-- `scripts/generate-real-coverage.sh`: regenerates the real reports of `tests/fixtures/projects/real_*` with Docker. Time and memory benchmarks live in the Diag n'Grow workspace (`.devin/scripts/better-cov-benchmark.py`), not in this package.
+- `better_cov/parsers/jacoco.py`: JaCoCo XML parser, dispatched by `parsers/cobertura.py` when the root element is `<report>`; reads aggregated `<group>` reports.
+- `better_cov/parsers/method_names.py`: compiler-generated members (coverlet, JaCoCo) attached to their source method, overload and constructor names.
+- `better_cov/parsers/paths.py`: names of located report files, relative to the repository.
+- `better_cov/cache.py`: optional on-disk reuse of per-file analyses (`--cache-dir`): imports, function ranges, and exports, so a cached file is not read again.
+- `scripts/generate-real-coverage.sh`: regenerates the real reports of `tests/fixtures/projects/real_*` with Docker.
+- `scripts/benchmark.py`: time and memory benchmark of command-line variants on repositories passed as arguments (median wall time, user CPU, peak RSS); repositories are named only by their language and file count, and no measured data is stored in this repository.
 - `better_cov/parsers/cobertura.py`: Cobertura parsing and adapter-based function extraction.
 - `better_cov/indicators/`: importance indicator interface and multi-language import counting.
 - `better_cov/models.py`: shared coverage data models.
@@ -80,6 +83,7 @@ For Jest, generate Cobertura with `coverageReporters: ['text', 'cobertura']`. Fo
 - Preserve `--language auto|python|javascript|typescript|java|php|csharp`; `auto` selects adapters from source extensions. Vue is never a separate language value.
 - Declare a new language once, in `_ADAPTER_CLASSES` of `languages/registry.py`, and list its value in `LANGUAGE_NAMES`.
 - Keep results identical whatever `--jobs` and `--cache-dir`; the JSON is compared without `generated_at`.
+- Name tests after the behavior they check, never after a review round, and never assert on a measured duration or memory: performance is shown with `scripts/benchmark.py`.
 - Preserve the documented CLI exit codes: `0` for success, `1` below the requested threshold, and `2` when the coverage input is missing.
 - Preserve Cobertura reports both with and without `<method>` elements, including Istanbul's hits-only method data.
 - Keep JSON output machine-readable and Markdown output suitable for PR comments.
