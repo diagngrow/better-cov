@@ -236,3 +236,14 @@ def test_json_bytes_are_identical_whatever_the_jobs_and_the_cache(
     assert b'"generated_at"' not in reference
     assert json.loads(reference)["files"]
     assert {name: run == reference for name, run in runs.items()} == dict.fromkeys(runs, True)
+
+
+def test_jobs_default_to_one_worker() -> None:
+    """TEST-BCOV-42 — AC-16 (decision of PAUSE-HUMAINE-2): without ``--jobs``, the
+    sources are analysed in the main process, which measurements showed is never slower
+    nor more CPU-hungry than ``--jobs 1``; the help says so."""
+    parser = build_parser()
+
+    assert parser.parse_args([]).jobs == 1
+    jobs_help = next(action.help for action in parser._actions if action.dest == "jobs")
+    assert "default: 1" in jobs_help

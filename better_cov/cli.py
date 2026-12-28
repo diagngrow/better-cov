@@ -35,6 +35,10 @@ from better_cov.scorer import (
     compute_weighted_coverage,
 )
 
+DEFAULT_JOBS = 1
+"""Measured (spec #147, PAUSE-HUMAINE-2): workers are slower and use more CPU time on
+small and medium code bases, and gain about 15 % on 2,000 files."""
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -112,9 +116,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--jobs",
         type=_positive_int,
-        default=os.cpu_count() or 1,
+        default=DEFAULT_JOBS,
         metavar="N",
-        help="Number of source files analysed in parallel (default: number of CPUs)",
+        help=(
+            "Number of worker processes analysing source files (default: 1). More "
+            "workers only pay off on large code bases (about 1,000 files and more); "
+            "the result is identical whatever the value"
+        ),
     )
     parser.add_argument(
         "--cache-dir",
