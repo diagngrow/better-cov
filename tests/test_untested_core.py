@@ -162,8 +162,10 @@ def test_files_absent_from_the_report_are_ignored(tmp_path, monkeypatch, capsys)
     assert files["mod9"]["untested_core"] is True
 
 
-def test_equally_important_files_are_never_untested_core(tmp_path, monkeypatch, capsys) -> None:
-    """AC-17: when no file is more imported than the others, none is above the percentile."""
+def test_equally_important_files_share_the_top_percentile(tmp_path, monkeypatch, capsys) -> None:
+    """AC-20 (spec #147, 0.4.0): files tied at the top share the highest percentile, so
+    equally used and poorly covered files are all untested core. Until 0.3.x the rule
+    was the opposite (none of them was above the percentile)."""
     src = _project(
         tmp_path,
         importers={f"mod{index}": 3 for index in range(10)},
@@ -172,4 +174,5 @@ def test_equally_important_files_are_never_untested_core(tmp_path, monkeypatch, 
 
     files = _files(tmp_path, monkeypatch, src)
 
-    assert not any(item["untested_core"] for item in files.values())
+    assert {item["importance_percentile"] for item in files.values()} == {1.0}
+    assert all(item["untested_core"] for item in files.values())

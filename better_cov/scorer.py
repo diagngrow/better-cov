@@ -7,15 +7,17 @@ A function's importance is the weighted sum of scores from each
 indicator. Functions not referenced by any indicator receive
 a minimum importance (``min_importance``) to avoid being ignored.
 
-Files of the coverage report are also aggregated: their raw importance (sum of their
-functions' composite scores, before the ``min_importance`` floor) is ranked as a
-percentile among the report files, and important but poorly covered files form the
-"untested core".
+Files of the coverage report are also aggregated: their raw importance (the
+indicators' score of the file itself, or the highest composite score of its functions,
+before the ``min_importance`` floor; never a sum, so that it does not grow with the
+number of methods) is ranked as a percentile among the report files, and important
+but poorly covered files form the "untested core".
 """
 
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from better_cov.indicators.base import ImportanceIndicator
@@ -61,12 +63,13 @@ class FileScore:
 
     file: str
     importance_percentile: float
-    """Share of report files strictly less important than this one, in [0.0, 1.0]."""
+    """Share of the other report files at most as important as this one, in [0.0, 1.0]:
+    files tied at the top, and a file alone in the report, are at 1.0."""
     line_rate: float
     lines_covered: int
     lines_total: int
     untested_core: bool
-    """True when the file is important (percentile) and poorly covered."""
+    """True when the file is used, important (percentile) and poorly covered."""
     uncovered_functions: list[str] = field(default_factory=list)
     """Functions without covered lines, from the most to the least imported."""
 
@@ -93,6 +96,12 @@ class WeightedCoverageResult:
 
     files: list[FileScore] = field(default_factory=list)
     """Per-file aggregates, sorted by file path."""
+
+    untested_core_percentile: float = DEFAULT_UNTESTED_CORE_PERCENTILE
+    """Importance percentile applied to flag the untested core."""
+
+    untested_core_coverage: float = DEFAULT_UNTESTED_CORE_COVERAGE
+    """Line coverage threshold applied to flag the untested core."""
 
 
 def compute_weighted_coverage(
@@ -136,6 +145,8 @@ def compute_weighted_coverage(
                 coverage_threshold=untested_core_coverage,
                 file_lines=file_lines,
             ),
+            untested_core_percentile=untested_core_percentile,
+            untested_core_coverage=untested_core_coverage,
         )
 
     indicator_scores_map: dict[str, dict[str, float]] = {}
@@ -205,6 +216,9 @@ def compute_weighted_coverage(
         percentile_threshold=untested_core_percentile,
         coverage_threshold=untested_core_coverage,
         file_lines=file_lines,
+        file_importance=lambda path: _composite_file_score(
+            path, indicator_configs, indicator_scores_map, indicator_score_indexes, total_weight
+        ),
     )
 
     function_scores.sort(key=lambda fs: fs.importance, reverse=True)
@@ -218,7 +232,26 @@ def compute_weighted_coverage(
         source_dirs=source_dirs,
         indicators=[ic.indicator.name for ic in indicator_configs],
         files=files,
+        untested_core_percentile=untested_core_percentile,
+        untested_core_coverage=untested_core_coverage,
     )
+
+
+def _composite_file_score(
+    path: str,
+    indicator_configs: list[IndicatorConfig],
+    scores_map: dict[str, dict[str, float]],
+    indexes: dict[str, _ScoreIndex],
+    total_weight: float,
+) -> float:
+    """Weighted score of a file itself (whole-file imports), 0.0 when none."""
+    normalized = path.replace("\\", "/")
+    segments = _path_segments(normalized)
+    total = 0.0
+    for ic in indicator_configs:
+        name = ic.indicator.name
+        total += ic.weight * _file_score(path, normalized, segments, scores_map[name], indexes[name])
+    return total / total_weight
 
 
 def _aggregate_files(
@@ -228,12 +261,18 @@ def _aggregate_files(
     percentile_threshold: float,
     coverage_threshold: float,
     file_lines: dict[str, tuple[int, int]] | None = None,
+    file_importance: Callable[[str], float] | None = None,
 ) -> list[FileScore]:
     """Aggregate functions per report file and flag the untested core.
 
     ``function_scores`` and ``raw_importances`` must be in report order: it breaks
     ties between equally imported uncovered functions. Report files without any
     function (``file_lines`` only, e.g. a JaCoCo marker interface) are ranked too.
+
+    A file's importance is the highest of its own score (``file_importance``) and of
+    its functions' raw importances. Its percentile is the share of the other files at
+    most as important: files tied at the top, and a file alone, are at 1.0. A file
+    nobody uses (importance 0) is never part of the untested core.
     """
     grouped: dict[str, list[tuple[FunctionScore, float]]] = {}
     for score, raw_importance in zip(function_scores, raw_importances):
@@ -242,7 +281,11 @@ def _aggregate_files(
         grouped.setdefault(path, [])
 
     file_importances = {
-        path: sum(raw for _, raw in entries) for path, entries in grouped.items()
+        path: max(
+            [raw for _, raw in entries]
+            + [file_importance(path) if file_importance is not None else 0.0]
+        )
+        for path, entries in grouped.items()
     }
     ranked = sorted(file_importances.values())
     denominator = len(ranked) - 1
@@ -250,10 +293,9 @@ def _aggregate_files(
     files: list[FileScore] = []
     for path in sorted(grouped):
         entries = grouped[path]
+        importance = file_importances[path]
         percentile = (
-            bisect_left(ranked, file_importances[path]) / denominator
-            if denominator > 0
-            else 0.0
+            (bisect_right(ranked, importance) - 1) / denominator if denominator > 0 else 1.0
         )
         # The report's own counters for the file, when it has them: they include the
         # lines outside any method, which a sum over methods would miss.
@@ -275,7 +317,9 @@ def _aggregate_files(
                 lines_covered=lines_covered,
                 lines_total=lines_total,
                 untested_core=(
-                    percentile >= percentile_threshold and line_rate < coverage_threshold
+                    importance > 0
+                    and percentile >= percentile_threshold
+                    and line_rate < coverage_threshold
                 ),
                 uncovered_functions=[score.function for score, _ in uncovered],
             )
