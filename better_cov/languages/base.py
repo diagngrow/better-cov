@@ -159,7 +159,8 @@ class ReportFileLocator:
     and a relative one with ``..`` the segments after its last ``..``. Among those files,
     the one sharing the longest path suffix with ``<source>/<filename>`` (or ``filename``
     alone) wins; ``None`` when no file matches or when two match equally well. ``module``,
-    when given, keeps the files having it among their directories (a JaCoCo ``<group>``).
+    when given, keeps the files having it among their directories below the source root
+    holding them (a JaCoCo ``<group>``), never among the directories above that root.
     When no file has it (a group named after its artifactId), the group falls back to
     the files outside the directories of the report's other groups, but only when no
     other group holds the same relative path: otherwise nothing is located, so that one
@@ -172,6 +173,7 @@ class ReportFileLocator:
         self._report_sources = list(report_sources)
         self._source_roots = list(source_roots)
         self._index: dict[str, tuple[Path, ...]] | None = None
+        self._below_root: dict[Path, tuple[str, tuple[str, ...]]] = {}
 
     def locate(
         self,
@@ -199,7 +201,7 @@ class ReportFileLocator:
             if _common_suffix_length(candidate.parts, own) >= required
         ]
         if module is not None:
-            in_module = [c for c in candidates if module in c.parts[:-1]]
+            in_module = self._in_group(candidates, module)
             if in_module:
                 candidates = in_module
             elif shared:
@@ -210,9 +212,8 @@ class ReportFileLocator:
                 # A ``<group>`` named after the artifactId (``acme-billing`` for
                 # ``billing/``) is no directory: the search keeps every file outside
                 # the directories of the report's other groups.
-                candidates = [
-                    c for c in candidates if not any(g in c.parts[:-1] for g in other_groups)
-                ]
+                excluded = {c for g in other_groups for c in self._in_group(candidates, g)}
+                candidates = [c for c in candidates if c not in excluded]
         best: list[Path] = []
         best_length = 0
         for candidate in candidates:
@@ -223,20 +224,43 @@ class ReportFileLocator:
                 best.append(candidate)
         return best[0] if len(best) == 1 else None
 
+    def _in_group(self, candidates: list[Path], group: str) -> list[Path]:
+        """Candidates in the directory ``group``, looked for below the source root holding
+        each file, never above it: a checkout in ``/app`` or ``.../<repo>/<repo>`` named
+        like a module says nothing about its files. Only when no candidate has it below
+        its root does a root named ``group`` itself count (``--source-dirs service-a``)."""
+        below = [c for c in candidates if group in self._below_root.get(c, ("", c.parts))[1][:-1]]
+        if below:
+            return below
+        return [c for c in candidates if self._below_root.get(c, ("", ()))[0] == group]
+
     def _files_by_name(self) -> dict[str, tuple[Path, ...]]:
         if self._index is None:
             index: dict[str, list[Path]] = {}
             for root in self._source_roots:
                 if not root.is_dir():
                     continue
+                resolved_root = root.resolve()
                 for current, directories, names in os.walk(root):
                     directories[:] = [
                         name for name in directories if name not in _REPORT_SEARCH_IGNORED
                     ]
                     for name in names:
-                        index.setdefault(name, []).append(Path(current, name).resolve())
+                        path = Path(current, name).resolve()
+                        index.setdefault(name, []).append(path)
+                        self._remember_below_root(path, resolved_root)
             self._index = {name: tuple(paths) for name, paths in index.items()}
         return self._index
+
+    def _remember_below_root(self, path: Path, root: Path) -> None:
+        """Keep the root's name and the longest path of ``path`` below a root (the
+        outermost root when roots are nested: no module directory between them is lost)."""
+        try:
+            below = path.relative_to(root).parts
+        except ValueError:  # a symbolic link leading outside the root
+            below = path.parts
+        if len(below) > len(self._below_root.get(path, ("", ()))[1]):
+            self._below_root[path] = (root.name, below)
 
 
 def locate_report_file(

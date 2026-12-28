@@ -16,12 +16,13 @@ report gets a minimal Cobertura report (every
 non-empty line of every source file, never hit): only the analysis of the sources is
 measured then. No data of the measured repositories is written in this repository.
 
-Example::
+Each variant runs from a temporary directory: give the working copy by an absolute
+path (``--project "$PWD"``), a relative one would name that empty directory. Example::
 
     python scripts/benchmark.py ~/work/repo-a ~/work/repo-b \\
         --variant "0.3.0=uvx --from better-cov==0.3.0 better-cov" \\
-        --variant "new=uv run --project . better-cov" \\
-        --variant "new, --jobs 1=uv run --project . better-cov --jobs 1" \\
+        --variant "new=uv run --project $PWD better-cov" \\
+        --variant "new, --jobs 1=uv run --project $PWD better-cov --jobs 1" \\
         --repeat 3
 """
 

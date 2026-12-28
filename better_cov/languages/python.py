@@ -186,8 +186,9 @@ def _extraction(source: str) -> _Extraction:
 def _scan(tree: ast.AST) -> _Extraction:
     """Function ranges and imports in one breadth-first pass over the tree.
 
-    Same results as ``_FunctionRangeVisitor`` (ranges sorted by start line) and as
-    ``ast.walk`` for imports (breadth-first order), without walking the tree twice.
+    A method is named after its innermost enclosing class only (``Inner.method``, even
+    in ``Outer``); any other function, nested ones included, keeps its own name. Ranges are sorted by start line
+    and imports come in ``ast.walk`` order (breadth-first), from a single walk.
     """
     ranges: list[FunctionRange] = []
     references: list[ImportReference] = []

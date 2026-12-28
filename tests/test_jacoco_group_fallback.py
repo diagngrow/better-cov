@@ -161,3 +161,44 @@ def test_the_group_fallback_skips_the_directories_of_other_groups(tmp_path) -> N
         )
         is None
     )
+
+
+def test_a_group_is_never_matched_against_directories_above_the_source_root(
+    tmp_path,
+) -> None:
+    """The checkout itself is named ``shop`` (``/app`` in Docker, ``<repo>/<repo>`` on
+    GitHub Actions), like one of its modules: only ``shop/shop/`` belongs to the
+    ``shop`` group, and ``admin/`` stays the ``admin`` group's file."""
+    checkout = tmp_path / "shop"
+    shop = _write(checkout / "shop/src/main/java/com/acme/Config.java").resolve()
+    admin = _write(checkout / "admin/src/main/java/com/acme/Config.java").resolve()
+    locator = ReportFileLocator([], [checkout])
+
+    assert locator.locate("com/acme/Config.java", module="shop") == shop
+    assert locator.locate("com/acme/Config.java", module="admin") == admin
+
+
+def test_the_group_fallback_ignores_a_checkout_named_like_another_group(tmp_path) -> None:
+    """``acme-billing`` names no directory and the other group ``shop`` is also the
+    checkout's name: only ``shop/`` below the checkout is excluded, so ``billing/``
+    is still located."""
+    checkout = tmp_path / "shop"
+    billing = _write(checkout / "billing/src/main/java/com/acme/Pricing.java").resolve()
+    _write(checkout / "shop/src/main/java/com/acme/Pricing.java")
+    locator = ReportFileLocator([], [checkout])
+
+    assert (
+        locator.locate("com/acme/Pricing.java", module="acme-billing", other_groups={"shop"})
+        == billing
+    )
+
+
+def test_a_source_root_named_like_the_group_still_counts(tmp_path) -> None:
+    """``--source-dirs service-a service-b``: the module directories are the roots
+    themselves, so each group finds its file by its root's name."""
+    service_a = _write(tmp_path / "service-a/src/main/java/com/acme/Config.java").resolve()
+    service_b = _write(tmp_path / "service-b/src/main/java/com/acme/Config.java").resolve()
+    locator = ReportFileLocator([], [tmp_path / "service-a", tmp_path / "service-b"])
+
+    assert locator.locate("com/acme/Config.java", module="service-a") == service_a
+    assert locator.locate("com/acme/Config.java", module="service-b") == service_b
