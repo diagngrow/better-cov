@@ -140,11 +140,26 @@ def test_github_action_inputs_are_unchanged() -> None:
     }
 
 
-def test_better_cov_does_not_depend_on_archiscope() -> None:
-    """AC-1: better-cov installs and runs without the private archiscope package."""
-    project = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    dependencies = project["project"]["dependencies"]
+# Runtime dependencies allowed in ``[project].dependencies``: any other one, private
+# packages included, must be decided in the spec first (spec #147: AC-27).
+_ALLOWED_DEPENDENCIES = [
+    "json5",
+    "tree-sitter",
+    "tree-sitter-c-sharp",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-php",
+    "tree-sitter-typescript",
+]
 
-    assert not [dependency for dependency in dependencies if "archiscope" in dependency.lower()]
-    for source in (_ROOT / "better_cov").rglob("*.py"):
-        assert "archiscope" not in source.read_text(encoding="utf-8").lower(), source
+
+def test_runtime_dependencies_are_exactly_the_allowed_ones() -> None:
+    """TEST-BCOV-47 (non-régression) — AC-1, AC-27: better-cov installs and runs with
+    its public dependencies only: the list of runtime dependencies is closed."""
+    project = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    names = [
+        re.split(r"[\s<>=!~;\[]", dependency, maxsplit=1)[0].lower()
+        for dependency in project["project"]["dependencies"]
+    ]
+
+    assert sorted(names) == _ALLOWED_DEPENDENCIES

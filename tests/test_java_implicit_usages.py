@@ -1,0 +1,114 @@
+"""Java classes used without an import (spec #147: AC-2).
+
+A class counts for every file that uses it: through an import, but also from the same
+package (no import needed), by its fully qualified name, or through an on-demand import
+``import a.b.*``. A class of the same package that nobody uses stays at 0.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from better_cov.indicators.import_count import ImportCountIndicator
+from better_cov.models import FunctionCoverage
+from better_cov.scorer import IndicatorConfig, compute_weighted_coverage
+
+
+def _write(path: Path, content: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path.resolve()
+
+
+def _class(root: Path, package: str, name: str, body: str = "", imports: str = "") -> Path:
+    directory = root.joinpath(*package.split("."))
+    return _write(
+        directory / f"{name}.java",
+        f"package {package};\n\n{imports}public class {name} {{\n"
+        f"    public int value() {{\n        return 1;\n    }}\n{body}}}\n",
+    )
+
+
+def _import_scores(root: Path, classes: list[Path]) -> dict[str, float]:
+    """The raw ``import_count`` score of each class's ``value`` method, by class name."""
+    result = compute_weighted_coverage(
+        functions=[
+            FunctionCoverage(str(path), f"{path.stem}.value", 1.0, 1, 1) for path in classes
+        ],
+        indicator_configs=[IndicatorConfig(ImportCountIndicator(language="java"))],
+        source_dirs=[str(root)],
+    )
+    return {
+        Path(score.file).stem: score.indicator_scores["import_count"] for score in result.functions
+    }
+
+
+def test_class_used_from_its_own_package_counts_without_import(tmp_path) -> None:
+    """TEST-BCOV-16 — AC-2: ``Wallet`` and ``Bank`` use ``Money`` of their own package,
+    which needs no import: ``Money`` is important."""
+    money = _class(tmp_path, "com.acme.core", "Money")
+    wallet = _class(tmp_path, "com.acme.core", "Wallet", "    private Money balance;\n")
+    bank = _class(
+        tmp_path, "com.acme.core", "Bank", "    Object open() {\n        return new Money();\n    }\n"
+    )
+
+    scores = _import_scores(tmp_path, [money, wallet, bank])
+
+    assert scores["Money"] > 0
+
+
+def test_fully_qualified_name_counts_without_import(tmp_path) -> None:
+    """TEST-BCOV-17 — AC-2: ``new com.acme.core.Bank()`` written in another package,
+    without import, counts for ``Bank``."""
+    bank = _class(tmp_path, "com.acme.core", "Bank")
+    teller = _class(
+        tmp_path,
+        "com.acme.app",
+        "Teller",
+        "    Object serve() {\n        return new com.acme.core.Bank();\n    }\n",
+    )
+
+    scores = _import_scores(tmp_path, [bank, teller])
+
+    assert scores["Bank"] > 0
+
+
+def test_on_demand_import_counts_only_the_classes_used(tmp_path) -> None:
+    """TEST-BCOV-18 — AC-2: after ``import com.acme.core.*;``, ``Bank b;`` counts for
+    ``Bank``; ``Other``, in the same package but never used, stays at 0."""
+    bank = _class(tmp_path, "com.acme.core", "Bank")
+    other = _class(tmp_path, "com.acme.core", "Other")
+    teller = _class(
+        tmp_path,
+        "com.acme.app",
+        "Teller",
+        "    private Bank b;\n",
+        imports="import com.acme.core.*;\n\n",
+    )
+
+    scores = _import_scores(tmp_path, [bank, other, teller])
+
+    assert scores["Bank"] > 0
+    assert scores["Other"] == 0
+
+
+def test_static_import_still_counts(tmp_path) -> None:
+    """TEST-BCOV-19 (non-régression) — AC-2: ``import static com.acme.core.Rates.rate;``
+    counts for ``Rates``."""
+    rates = _write(
+        tmp_path / "com" / "acme" / "core" / "Rates.java",
+        "package com.acme.core;\n\npublic final class Rates {\n"
+        "    public static int rate() {\n        return 1;\n    }\n\n"
+        "    public int value() {\n        return 1;\n    }\n}\n",
+    )
+    teller = _class(
+        tmp_path,
+        "com.acme.app",
+        "Teller",
+        "    int fee() {\n        return rate();\n    }\n",
+        imports="import static com.acme.core.Rates.rate;\n\n",
+    )
+
+    scores = _import_scores(tmp_path, [rates, teller])
+
+    assert scores["Rates"] > 0

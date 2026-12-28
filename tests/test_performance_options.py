@@ -7,6 +7,7 @@ Neither option may change the result. The JSON export is compared without
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -104,3 +105,134 @@ def test_reuse_gives_the_same_result_and_reanalyses_modified_files(
 
     assert changed_fresh != fresh
     assert changed_cached == changed_fresh
+
+
+# Files of each language in the mixed project: more than ``PARALLEL_MIN_FILES`` in all,
+# so that ``--jobs 4`` really starts workers.
+_MIXED_FILES_PER_LANGUAGE = 12
+
+
+def _mixed_project(root: Path) -> Path:
+    """A project mixing Python, TypeScript, Vue, Java, PHP and C#; returns its report.
+
+    In every language, file ``n`` imports file ``n // 2``, so importance varies. The
+    Cobertura report covers the Python and TypeScript files, half of their lines hit.
+    """
+    count = _MIXED_FILES_PER_LANGUAGE
+    src = root / "src"
+
+    def write(relative: str, content: str) -> None:
+        path = src / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    src.mkdir(parents=True)
+    (root / "composer.json").write_text(
+        json.dumps({"autoload": {"psr-4": {"App\\": "src/php/"}}}), encoding="utf-8"
+    )
+    write("py/__init__.py", "")
+    for n in range(count):
+        parent = n // 2
+        imports = f"from py.m{parent} import f{parent}\n\n" if n else ""
+        write(f"py/m{n}.py", f"{imports}def f{n}():\n    return {n}\n")
+        ts_import = f"import {{ f{parent} }} from './m{parent}'\n\n" if n else ""
+        write(f"ts/m{n}.ts", f"{ts_import}export function f{n}(): number {{\n  return {n}\n}}\n")
+        vue_import = f"import {{ f{parent} }} from '../ts/m{parent}'\n" if n else ""
+        write(
+            f"vue/C{n}.vue",
+            f"<template><p>{n}</p></template>\n\n<script setup lang=\"ts\">\n{vue_import}"
+            f"function g{n}(): number {{\n  return {n}\n}}\n</script>\n",
+        )
+        java_import = f"import com.acme.b.J{parent};\n\n" if n % 2 else ""
+        package = "a" if n % 2 else "b"
+        write(
+            f"java/com/acme/{package}/J{n}.java",
+            f"package com.acme.{package};\n\n{java_import}public class J{n} {{\n"
+            f"    public int f() {{\n        return {n};\n    }}\n}}\n",
+        )
+        php_use = f"use App\\Base\\P{parent};\n\n" if n % 2 else ""
+        namespace = "Top" if n % 2 else "Base"
+        write(
+            f"php/{namespace}/P{n}.php",
+            f"<?php\n\nnamespace App\\{namespace};\n\n{php_use}final class P{n}\n{{\n"
+            f"    public function f(): int\n    {{\n        return {n};\n    }}\n}}\n",
+        )
+        cs_using = "using Acme.Base;\n\n" if n % 2 else ""
+        write(
+            f"cs/{namespace}/C{n}.cs",
+            f"{cs_using}namespace Acme.{namespace};\n\npublic class C{n}\n{{\n"
+            f"    public int F() => C{parent if n % 2 else n}.Zero + {n};\n"
+            f"    public static int Zero => 0;\n}}\n",
+        )
+    classes = []
+    for n in range(count):
+        hit = 1 if n % 2 else 0
+        py_line = 3 if n else 1
+        classes.append(
+            f'<class filename="src/py/m{n}.py"><lines>'
+            f'<line number="{py_line}" hits="1"/><line number="{py_line + 1}" hits="{hit}"/>'
+            "</lines></class>"
+        )
+        ts_line = 3 if n else 1
+        classes.append(
+            f'<class filename="src/ts/m{n}.ts"><lines>'
+            f'<line number="{ts_line}" hits="1"/><line number="{ts_line + 1}" hits="{hit}"/>'
+            "</lines></class>"
+        )
+    report = root / "coverage.xml"
+    report.write_text(
+        "<coverage><packages><package><classes>"
+        + "".join(classes)
+        + "</classes></package></packages></coverage>",
+        encoding="utf-8",
+    )
+    return report
+
+
+def _json_bytes(root: Path, report: Path, cwd: Path, monkeypatch, *extra: str) -> bytes:
+    """The JSON export as written, without its ``generated_at`` line (the run time)."""
+    monkeypatch.chdir(cwd)
+    code = main(
+        [
+            "--coverage-xml", str(report),
+            "--source-dirs", str(root / "src"),
+            "--language", "auto",
+            "--output", "out.json",
+            *extra,
+        ]
+    )
+    assert code == 0
+    written = (cwd / "out.json").read_bytes()
+    return re.sub(rb'\n  "generated_at": "[^"]*",', b"", written, count=1)
+
+
+def test_json_bytes_are_identical_whatever_the_jobs_and_the_cache(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """TEST-BCOV-41 (non-régression, garde des tâches P2-T2 à P2-T4) — AC-15: on a
+    project of more than 64 files mixing every language, the JSON export is the same
+    byte for byte with ``--jobs 1``, ``--jobs 4``, without cache, with a cold cache and
+    with a warm cache."""
+    root = tmp_path / "project"
+    report = _mixed_project(root)
+    files = [path for path in (root / "src").rglob("*") if path.is_file()]
+    assert len(files) > 64
+    cache = tmp_path / "cache"
+
+    reference = _json_bytes(root, report, tmp_path, monkeypatch, "--jobs", "1")
+    runs = {
+        "--jobs 4": _json_bytes(root, report, tmp_path, monkeypatch, "--jobs", "4"),
+        "cold cache": _json_bytes(
+            root, report, tmp_path, monkeypatch, "--jobs", "4", "--cache-dir", str(cache)
+        ),
+        "warm cache": _json_bytes(
+            root, report, tmp_path, monkeypatch, "--jobs", "4", "--cache-dir", str(cache)
+        ),
+        "warm cache, --jobs 1": _json_bytes(
+            root, report, tmp_path, monkeypatch, "--jobs", "1", "--cache-dir", str(cache)
+        ),
+    }
+
+    assert b'"generated_at"' not in reference
+    assert json.loads(reference)["files"]
+    assert {name: run == reference for name, run in runs.items()} == dict.fromkeys(runs, True)
