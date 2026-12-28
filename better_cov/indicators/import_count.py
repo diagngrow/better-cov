@@ -138,8 +138,12 @@ def _extract(source: str, suffix: str, adapter: LanguageAdapter | None) -> FileA
     """Everything later steps need from one file: the report then reads none of it again."""
     if adapter is None:
         return FileAnalysis(functions=(), exports=())
+    imports = tuple(adapter.extract_imports(source, suffix))
+    if not adapter.extracts_in_one_parse:
+        # A second parse of every file would cost more than reading the report's files.
+        return FileAnalysis(imports=imports)
     return FileAnalysis(
-        imports=tuple(adapter.extract_imports(source, suffix)),
+        imports=imports,
         functions=tuple(adapter.extract_function_ranges(source, suffix)),
         exports=tuple(sorted(adapter.extract_exports(source, suffix).items())),
     )

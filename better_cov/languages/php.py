@@ -13,14 +13,17 @@ shallowest one, then the alphabetical path.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+from bisect import bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import cast
 
-from tree_sitter import Language, Node, Parser
+from tree_sitter import Language, Node, Parser, Query, QueryCursor
 
 from better_cov.languages.base import (
     FunctionRange,
@@ -191,8 +194,45 @@ def _qualify(written: str, namespace: str, aliases: dict[str, str]) -> str | Non
     return _join(namespace, written)
 
 
-def _scoped_nodes(root: Node, data: bytes) -> Iterator[tuple[str, Node]]:
-    """Yield ``(namespace, node)`` for every named node of the file, in source order."""
+_FUNCTIONS = frozenset({"function_definition", "method_declaration"})
+#: Every node type read by the extraction: found by one Tree-sitter query, in C.
+_SEARCHED = frozenset(
+    {
+        *_FUNCTIONS,
+        "namespace_use_declaration",
+        *_CLASS_LISTS,
+        "object_creation_expression",
+        *_SCOPED,
+        "binary_expression",
+        "attribute",
+    }
+)
+_Extraction = tuple[tuple[FunctionRange, ...], tuple[ImportReference, ...]]
+#: Ranges and imports of recently parsed sources, by digest: one parse for both.
+_EXTRACTIONS: dict[bytes, _Extraction] = {}
+_EXTRACTIONS_LIMIT = 4096
+
+
+@lru_cache(maxsize=1)
+def _query() -> Query:
+    return Query(_php_language(), " ".join(f"({kind}) @node" for kind in sorted(_SEARCHED)))
+
+
+def _digest(source: str) -> bytes:
+    return hashlib.blake2b(source.encode("utf-8", "surrogatepass"), digest_size=16).digest()
+
+
+def _remember(key: bytes, extraction: _Extraction) -> None:
+    if len(_EXTRACTIONS) >= _EXTRACTIONS_LIMIT:
+        _EXTRACTIONS.clear()
+    _EXTRACTIONS[key] = extraction
+
+
+def _namespaces(root: Node, data: bytes) -> list[tuple[int, int, str]]:
+    """``(start byte, end byte, namespace)`` of each top-level statement, in order: a
+    ``namespace X;`` statement applies to the statements after it, a bracketed one to
+    its body."""
+    spans: list[tuple[int, int, str]] = []
     namespace = ""
     for child in root.named_children:
         if child.type == "namespace_definition":
@@ -200,12 +240,51 @@ def _scoped_nodes(root: Node, data: bytes) -> Iterator[tuple[str, Node]]:
             body = child.child_by_field_name("body")
             if body is None:
                 namespace = name
-                continue
-            for node in _nodes(body):
-                yield name, node
+            else:
+                spans.append((body.start_byte, body.end_byte, name))
             continue
-        for node in _nodes(child):
-            yield namespace, node
+        spans.append((child.start_byte, child.end_byte, namespace))
+    return spans
+
+
+def _extraction(source: str) -> _Extraction:
+    """Function ranges and used classes of a file, from one parse and one query."""
+    key = _digest(source)
+    cached = _EXTRACTIONS.get(key)
+    if cached is not None:
+        return cached
+    root, data = _parse(source)
+    found = QueryCursor(_query()).captures(root).get("node", [])
+    nodes = sorted(found, key=lambda node: (node.start_byte, -node.end_byte))
+    spans = _namespaces(root, data)
+    starts = [start for start, _, _ in spans]
+    ranges: list[FunctionRange] = []
+    names: list[str] = []
+    aliases: dict[str, str] = {}
+    for node in nodes:
+        if node.type in _FUNCTIONS:
+            if node.child_by_field_name("body") is None:
+                continue  # abstract or interface method
+            name = _function_name(node, data)
+            if name:
+                ranges.append(FunctionRange(name, node.start_point.row + 1, node.end_point.row + 1))
+            continue
+        position = bisect_right(starts, node.start_byte) - 1
+        if position < 0 or node.end_byte > spans[position][1]:
+            continue  # outside any statement (the name of a ``namespace`` line)
+        namespace = spans[position][2]
+        if node.type == "namespace_use_declaration":
+            for name, alias in _imported_aliases(node, data):
+                names.append(name)
+                aliases[alias.lower()] = name
+            continue
+        for name_node in _class_name_nodes(node):
+            qualified = _qualify(_text(name_node, data), namespace, aliases)
+            if qualified:
+                names.append(qualified)
+    extraction = (tuple(ranges), tuple(ImportReference(name) for name in dict.fromkeys(names)))
+    _remember(key, extraction)
+    return extraction
 
 
 def _composer_files(roots: list[Path]) -> list[Path]:
@@ -300,6 +379,7 @@ class PhpLanguageAdapter(LanguageAdapter):
 
     # PHPUnit usually runs in a container: report paths are relative to its own root.
     locates_report_files = True
+    extracts_in_one_parse = True
 
     @property
     def name(self) -> str:
@@ -310,19 +390,18 @@ class PhpLanguageAdapter(LanguageAdapter):
         return frozenset({".php"})
 
     def extract_function_ranges(self, source: str, suffix: str) -> list[FunctionRange]:
-        root, data = _parse(source)
-        ranges: list[FunctionRange] = []
-        for node in _nodes(root):
-            if node.type not in {"function_definition", "method_declaration"}:
-                continue
-            if node.child_by_field_name("body") is None:
-                continue  # abstract or interface method
-            name = _function_name(node, data)
-            if name:
-                ranges.append(
-                    FunctionRange(name, node.start_point.row + 1, node.end_point.row + 1)
-                )
-        return ranges
+        return list(_extraction(source)[0])
+
+    def analysis_snapshot(self, source: str, suffix: str) -> object | None:
+        """Share the single-parse extraction of ``source`` with the main process."""
+        key = _digest(source)
+        extraction = _EXTRACTIONS.get(key)
+        return None if extraction is None else (key, extraction)
+
+    def restore_analysis(self, snapshot: object) -> None:
+        """Store an extraction computed by a worker process."""
+        key, extraction = cast(tuple[bytes, _Extraction], snapshot)
+        _remember(key, extraction)
 
     def __init__(self) -> None:
         # Composer rules of the last scan: ``(files, file count, roots, rules)``.
@@ -333,20 +412,7 @@ class PhpLanguageAdapter(LanguageAdapter):
         written in the code (types, ``new``, ``extends``, ``implements``, static access,
         ``instanceof``, traits, attributes), qualified by the ``use`` aliases or by the
         current namespace. One reference per class."""
-        root, data = _parse(source)
-        names: list[str] = []
-        aliases: dict[str, str] = {}
-        for namespace, node in _scoped_nodes(root, data):
-            if node.type == "namespace_use_declaration":
-                for name, alias in _imported_aliases(node, data):
-                    names.append(name)
-                    aliases[alias.lower()] = name
-                continue
-            for name_node in _class_name_nodes(node):
-                qualified = _qualify(_text(name_node, data), namespace, aliases)
-                if qualified:
-                    names.append(qualified)
-        return [ImportReference(name) for name in dict.fromkeys(names)]
+        return list(_extraction(source)[1])
 
     def _rules(self, source_files: list[Path], source_dirs: list[Path]) -> tuple[_ComposerRule, ...]:
         roots = tuple(Path(d).expanduser().resolve(strict=False) for d in source_dirs)

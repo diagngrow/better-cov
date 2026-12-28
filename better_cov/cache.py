@@ -64,11 +64,15 @@ class AnalysisCache:
                     )
                     for item in data["imports"]
                 ),
-                functions=tuple(
+                functions=None
+                if data["functions"] is None
+                else tuple(
                     FunctionRange(item["name"], item["start"], item["end"])
                     for item in data["functions"]
                 ),
-                exports=tuple((name, local) for name, local in data["exports"]),
+                exports=None
+                if data["exports"] is None
+                else tuple((name, local) for name, local in data["exports"]),
             )
         except (OSError, ValueError, KeyError, TypeError):
             return None
@@ -80,11 +84,15 @@ class AnalysisCache:
                 {"module": item.module, "symbols": list(item.symbols), "level": item.level}
                 for item in analysis.imports
             ],
-            "functions": [
+            "functions": None
+            if analysis.functions is None
+            else [
                 {"name": item.name, "start": item.start, "end": item.end}
-                for item in analysis.functions or ()
+                for item in analysis.functions
             ],
-            "exports": [list(pair) for pair in analysis.exports or ()],
+            "exports": None
+            if analysis.exports is None
+            else [list(pair) for pair in analysis.exports],
         }
         path = self._path(key)
         try:

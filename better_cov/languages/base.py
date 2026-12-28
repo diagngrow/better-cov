@@ -224,6 +224,11 @@ class LanguageAdapter(ABC):
     #: scanned file (see ``locate_report_file``): their tools usually run in containers.
     locates_report_files: bool = False
 
+    #: When true, function ranges and exports come from the parse that extracts the
+    #: imports: the scan keeps them for every file at no cost. Otherwise they are only
+    #: computed for the files of the coverage report, when it is read.
+    extracts_in_one_parse: bool = False
+
     @property
     @abstractmethod
     def name(self) -> str:

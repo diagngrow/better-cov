@@ -238,6 +238,8 @@ def _tree_imports(tree: ast.AST) -> list[ImportReference]:
 
 
 class PythonLanguageAdapter(LanguageAdapter):
+
+    extracts_in_one_parse = True
     @property
     def name(self) -> str:
         """Return the adapter's language name."""

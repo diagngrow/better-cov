@@ -633,6 +633,8 @@ def _extract(source: str, lang: str) -> _Extraction:
 class JavaScriptLanguageAdapter(LanguageAdapter):
     """JavaScript/JSX analysis; also reads the script blocks of Vue components."""
 
+    extracts_in_one_parse = True
+
     def __init__(self) -> None:
         """Initialize the config-aware resolver used for Vue components' imports."""
         self._resolver = TypeScriptConfigResolver()
