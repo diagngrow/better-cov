@@ -76,11 +76,15 @@ class ReportFileLocator:
     """Find the scanned files that coverage-report entries describe.
 
     Reports produced inside a container name files relative to container paths
-    (``<source>/work/src</source>`` + ``Billing/Pricing.php``). An entry is matched with
-    the file under the source roots that shares the longest path suffix with
-    ``<source>/<filename>`` (or ``filename`` alone); ``None`` when no file has that
-    name or when two files match equally well. The roots are indexed by file name
-    once, on first use, without descending into ignored directories.
+    (``<source>/work/src</source>`` + ``Billing/Pricing.php``). A scanned file can only
+    describe an entry when its path ends with every segment of the entry's relative
+    ``filename`` (``Api/Program.cs`` never describes ``Worker/Program.cs``); an absolute
+    ``filename`` must match its directory and name at least. Among those files, the one
+    sharing the longest path suffix with ``<source>/<filename>`` (or ``filename`` alone)
+    wins; ``None`` when no file matches or when two match equally well. ``module``, when
+    given, must be one of the directories of the file (a JaCoCo ``<group>``). The roots
+    are indexed by file name once, on first use, without descending into ignored
+    directories.
     """
 
     def __init__(self, report_sources: list[str], source_roots: list[Path]) -> None:
@@ -88,16 +92,22 @@ class ReportFileLocator:
         self._source_roots = list(source_roots)
         self._index: dict[str, tuple[Path, ...]] | None = None
 
-    def locate(self, filename: str) -> Path | None:
+    def locate(self, filename: str, module: str | None = None) -> Path | None:
         """Return the scanned file matching a report entry, if exactly one does."""
+        own = _path_parts(filename)
         wanted = [_path_parts(f"{source}/{filename}") for source in self._report_sources]
-        wanted.append(_path_parts(filename))
-        name = wanted[-1][-1] if wanted[-1] else ""
+        wanted.append(own)
+        name = own[-1] if own else ""
         if not name:
             return None
+        required = min(2, len(own)) if filename.replace("\\", "/").startswith("/") else len(own)
         best: list[Path] = []
         best_length = 0
         for candidate in sorted(set(self._files_by_name().get(name, ()))):
+            if _common_suffix_length(candidate.parts, own) < required:
+                continue
+            if module is not None and module not in candidate.parts[:-1]:
+                continue
             length = max(_common_suffix_length(candidate.parts, target) for target in wanted)
             if length > best_length:
                 best, best_length = [candidate], length

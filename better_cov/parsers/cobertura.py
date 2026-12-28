@@ -298,15 +298,20 @@ def _never_called(methods: list[ET.Element], func_ranges: list[FunctionRange]) -
 # ---------------------------------------------------------------------------
 
 def _class_coverage(
-    cls: ET.Element, filename: str, xml_dir: Path, roots: list[Path], language: str
+    cls: ET.Element,
+    filename: str,
+    xml_dir: Path,
+    roots: list[Path],
+    language: str,
+    located: Path | None = None,
 ) -> list[FunctionCoverage]:
-    """Extract coverage for one Cobertura class."""
+    """Extract coverage for one Cobertura class (``located``: its scanned file, if known)."""
     methods_el = cls.find("methods")
     methods = methods_el.findall("method") if methods_el is not None else []
     if methods and all(method.get("line-rate") is not None for method in methods):
         return _coverage_from_methods(methods, filename)
     line_hits = _line_hits_from_element(cls)
-    src_file = _find_source_file(filename, xml_dir, roots)
+    src_file = located or _find_source_file(filename, xml_dir, roots)
     adapter = detect_language_adapter(filename, language)
     if src_file is not None and adapter is not None:
         try:
@@ -349,6 +354,7 @@ def parse_coverage_report(
     xml_path: str | Path,
     source_roots: list[str | Path] | None = None,
     language: str = "python",
+    base_dir: str | Path | None = None,
 ) -> CoverageReport:
     """Parses a Cobertura or JaCoCo XML report: per-function coverage and file lines.
 
@@ -357,6 +363,8 @@ def parse_coverage_report(
         source_roots: Source root directories used to locate source files.
             If ``None``, the parent directory of ``coverage.xml`` is used.
         language: Source language to use, or ``auto`` to detect by extension.
+        base_dir: Directory the located files are named relative to (the repository:
+            ``PROJECT_DIR`` or the current directory, the default).
     """
     path = Path(xml_path).resolve()
     if not path.exists():
@@ -373,15 +381,19 @@ def parse_coverage_report(
         for source in root.findall(".//sources/source")
         if source.text and source.text.strip()
     ]
-    roots = scanned_roots + [_report_source_root(source, xml_dir) for source in report_sources]
+    report_roots = [_report_source_root(source, xml_dir) for source in report_sources]
+    roots = scanned_roots + report_roots
     locator = ReportFileLocator(report_sources, scanned_roots)
+    namer = _DisplayPaths(Path(base_dir) if base_dir is not None else Path.cwd(), scanned_roots)
 
     results: list[FunctionCoverage] = []
     hits_by_file: dict[str, dict[int, int]] = {}
     for package in root.iter("package"):
         for cls in package.iter("class"):
-            filename = _report_filename(cls.get("filename", "<unknown>"), language, locator)
-            results.extend(_class_coverage(cls, filename, xml_dir, roots, language))
+            raw = cls.get("filename", "<unknown>")
+            located = _report_file(raw, language, locator, report_roots + [xml_dir])
+            filename = namer.name(located) if located is not None else raw
+            results.extend(_class_coverage(cls, filename, xml_dir, roots, language, located))
             file_hits = hits_by_file.setdefault(filename, {})
             for number, hits in _line_hits_from_element(cls).items():
                 file_hits[number] = max(hits, file_hits.get(number, 0))
@@ -399,14 +411,53 @@ def _report_source_root(source: str, xml_dir: Path) -> Path:
     return candidate if candidate.is_absolute() else (xml_dir / candidate).resolve()
 
 
-def _report_filename(filename: str, language: str, locator: ReportFileLocator) -> str:
+def _report_file(
+    filename: str,
+    language: str,
+    locator: ReportFileLocator,
+    directories: list[Path],
+) -> Path | None:
     """The scanned file a report entry describes, for languages whose tools run in
-    containers; the report's own path otherwise."""
+    containers; ``None`` for the other languages and for unmatched entries.
+
+    A path that exists as written, or below a report ``<source>`` or the report's
+    folder, is not a container path: it is used as is. Otherwise the entry is matched
+    by its path among the scanned files (see ``ReportFileLocator``).
+    """
     adapter = detect_language_adapter(filename, language)
     if adapter is None or not adapter.locates_report_files:
-        return filename
-    if Path(filename).is_absolute() and Path(filename).is_file():
-        # A path that exists as written is not a container path: keep it.
-        return filename
-    located = locator.locate(filename)
-    return str(located) if located is not None else filename
+        return None
+    written = Path(filename.replace("\\", "/")).expanduser()
+    if written.is_absolute():
+        if written.is_file():
+            return written
+    else:
+        for directory in directories:
+            candidate = directory / written
+            if candidate.is_file():
+                return candidate.resolve()
+    return locator.locate(filename)
+
+
+class _DisplayPaths:
+    """Names located files for the JSON export (decision D-2 of spec #147).
+
+    Relative to ``base`` (the repository: ``PROJECT_DIR`` or the current directory)
+    when the file is below it; else relative to the parent of the source root that
+    holds it; a file outside both keeps its complete path.
+    """
+
+    def __init__(self, base: Path, roots: list[Path]) -> None:
+        self._base = base.expanduser().resolve()
+        self._roots = sorted(
+            (root.expanduser().resolve() for root in roots),
+            key=lambda root: len(root.parts),
+            reverse=True,
+        )
+
+    def name(self, path: Path) -> str:
+        resolved = path.expanduser().resolve()
+        for base in (self._base, *(root.parent for root in self._roots if resolved.is_relative_to(root))):
+            if resolved.is_relative_to(base) and resolved != base:
+                return resolved.relative_to(base).as_posix()
+        return str(path)

@@ -229,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
             args.coverage_xml,
             source_roots=args.source_dirs,
             language=args.language,
+            base_dir=args.project_dir,
         )
     except FileNotFoundError as exc:
         print(f"Error: {exc}", file=sys.stderr)
