@@ -228,22 +228,28 @@ def _remember(key: bytes, extraction: _Extraction) -> None:
     _EXTRACTIONS[key] = extraction
 
 
-def _namespaces(root: Node, data: bytes) -> list[tuple[int, int, str]]:
-    """``(start byte, end byte, namespace)`` of each top-level statement, in order: a
-    ``namespace X;`` statement applies to the statements after it, a bracketed one to
-    its body."""
-    spans: list[tuple[int, int, str]] = []
+def _namespaces(root: Node, data: bytes) -> list[tuple[int, int, str, int]]:
+    """``(start byte, end byte, namespace, block)`` of each top-level statement, in
+    order: a ``namespace X;`` statement applies to the statements after it, a bracketed
+    one to its body. ``block`` numbers the namespace declarations: ``use`` imports only
+    apply within their own block."""
+    spans: list[tuple[int, int, str, int]] = []
     namespace = ""
+    block = 0
     for child in root.named_children:
         if child.type == "namespace_definition":
+            block += 1
             name = _text(child.child_by_field_name("name"), data)
             body = child.child_by_field_name("body")
             if body is None:
                 namespace = name
             else:
-                spans.append((body.start_byte, body.end_byte, name))
+                spans.append((body.start_byte, body.end_byte, name, block))
+                # Statements after a bracketed block are global code: a new block.
+                namespace = ""
+                block += 1
             continue
-        spans.append((child.start_byte, child.end_byte, namespace))
+        spans.append((child.start_byte, child.end_byte, namespace, block))
     return spans
 
 
@@ -257,10 +263,10 @@ def _extraction(source: str) -> _Extraction:
     found = QueryCursor(_query()).captures(root).get("node", [])
     nodes = sorted(found, key=lambda node: (node.start_byte, -node.end_byte))
     spans = _namespaces(root, data)
-    starts = [start for start, _, _ in spans]
+    starts = [start for start, _, _, _ in spans]
     ranges: list[FunctionRange] = []
     names: list[str] = []
-    aliases: dict[str, str] = {}
+    aliases_by_block: dict[int, dict[str, str]] = {}
     for node in nodes:
         if node.type in _FUNCTIONS:
             if node.child_by_field_name("body") is None:
@@ -272,7 +278,8 @@ def _extraction(source: str) -> _Extraction:
         position = bisect_right(starts, node.start_byte) - 1
         if position < 0 or node.end_byte > spans[position][1]:
             continue  # outside any statement (the name of a ``namespace`` line)
-        namespace = spans[position][2]
+        _, _, namespace, block = spans[position]
+        aliases = aliases_by_block.setdefault(block, {})
         if node.type == "namespace_use_declaration":
             for name, alias in _imported_aliases(node, data):
                 names.append(name)

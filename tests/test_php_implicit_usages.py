@@ -10,7 +10,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from better_cov.indicators.import_count import ImportCountIndicator
+from better_cov.languages.php import PhpLanguageAdapter
 from better_cov.models import FunctionCoverage
 from better_cov.scorer import IndicatorConfig, compute_weighted_coverage
 
@@ -106,3 +109,20 @@ def test_grouped_use_still_counts(tmp_path) -> None:
 
     assert scores["Money"] > 0
     assert scores["Tax"] > 0
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "<?php\nnamespace A {\n    use Lib\\Helper as H;\n}\nnamespace B {\n    new H();\n}\n",
+        "<?php\nnamespace A;\nuse Lib\\Helper as H;\nnamespace B;\nnew H();\n",
+    ],
+    ids=["bracketed", "statement"],
+)
+def test_use_aliases_stay_in_their_namespace_block(source) -> None:
+    """A ``use`` of namespace ``A`` does not apply in namespace ``B`` of the same file:
+    ``new H()`` in ``B`` is ``B\\H``, not ``Lib\\Helper``."""
+    names = [reference.module for reference in PhpLanguageAdapter().extract_imports(source, ".php")]
+
+    assert "B\\H" in names
+    assert names.count("Lib\\Helper") == 1  # the ``use`` line only
