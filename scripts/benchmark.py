@@ -8,7 +8,9 @@ median wall time, user CPU time and peak memory (RSS of the child processes) are
 and printed as a Markdown table. Repositories are named by their main language and
 their number of source files only: the table can be published without naming them.
 
-A repository without a coverage report gets a minimal Cobertura report (every
+The sources are the repository's ``src/`` directory when it has one (as the CLI does
+with ``PROJECT_DIR``), else the whole repository. A repository without a coverage
+report gets a minimal Cobertura report (every
 non-empty line of every source file, never hit): only the analysis of the sources is
 measured then. No data of the measured repositories is written in this repository.
 
@@ -53,7 +55,15 @@ _LANGUAGES = {
     ".php": "PHP",
     ".cs": "C#",
 }
-_REPORTS = ("coverage.xml", "coverage/cobertura-coverage.xml", "coverage/cobertura.xml")
+_REPORTS = (
+    "coverage.xml",
+    "coverage/cobertura-coverage.xml",
+    "coverage/cobertura.xml",
+    "coverage/coverage.cobertura.xml",
+    "target/site/jacoco/jacoco.xml",
+    "build/reports/jacoco/test/jacocoTestReport.xml",
+    "build/jacoco/report.xml",
+)
 
 
 @dataclass(frozen=True)
@@ -170,7 +180,9 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory() as scratch:
         for index, repository in enumerate(args.repositories):
             root = repository.expanduser().resolve()
-            files = source_files(root)
+            # Like the CLI with PROJECT_DIR: the root ``src/`` directory when there is one.
+            sources = root / "src" if (root / "src").is_dir() else root
+            files = source_files(sources)
             report = find_report(root) or minimal_report(
                 root, files, Path(scratch) / f"report-{index}.xml"
             )
@@ -180,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
                 full = [
                     *command,
                     "--coverage-xml", str(report),
-                    "--source-dirs", str(root),
+                    "--source-dirs", str(sources),
                     "--language", args.language,
                     "--output", str(output),
                     "--top-n", "0",
