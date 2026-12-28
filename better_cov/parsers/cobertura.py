@@ -456,6 +456,10 @@ def _coverlet_methods(cls: ET.Element, filename: str, language: str) -> list[Rep
         return None
     methods_el = cls.find("methods")
     methods = methods_el.findall("method") if methods_el is not None else []
+    if not methods and not _line_hits_from_element(cls):
+        # An empty class (a lambda's state machine coverlet lists without any method or
+        # line) adds nothing: it must not repeat the file's functions with 0 lines.
+        return []
     if not methods or any(method.get("line-rate") is None for method in methods):
         return None
     reported: list[ReportedMethod] = []

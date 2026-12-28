@@ -162,3 +162,42 @@ def test_no_raw_constructor_name_reaches_the_json(report, sources, language, tmp
     ]
     raw = [name for name in names if any(token in name for token in ("<init>", "<clinit>", ".ctor", ".cctor"))]
     assert raw == []
+
+
+def test_empty_coverlet_classes_add_no_function(tmp_path, monkeypatch, capsys) -> None:
+    """Coverlet lists some lambda state machines (``<>c/<<MapTodos>b__0_2>d``) as classes
+    without any method or line: they add no function, and ``MapTodos`` appears once."""
+    source = tmp_path / "src" / "Todos" / "TodoApi.cs"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        "namespace TodoApi;\n\npublic static class TodoApi\n{\n"
+        "    public static int MapTodos(int group)\n    {\n        return group;\n    }\n}\n",
+        encoding="utf-8",
+    )
+    empty = "".join(
+        f'<class name="TodoApi.TodoApi/&lt;&gt;c/&lt;&lt;MapTodos&gt;b__0_{index}&gt;d" '
+        'filename="Todos/TodoApi.cs" line-rate="1"><methods /><lines /></class>'
+        for index in (2, 4)
+    )
+    (tmp_path / "coverage.cobertura.xml").write_text(
+        "<coverage><sources><source>/work/src/</source></sources><packages><package><classes>"
+        '<class name="TodoApi.TodoApi" filename="Todos/TodoApi.cs" line-rate="1"><methods>'
+        '<method name="MapTodos" signature="(System.Int32)" line-rate="1"><lines>'
+        '<line number="6" hits="1"/><line number="7" hits="1"/></lines></method></methods>'
+        '<lines><line number="6" hits="1"/><line number="7" hits="1"/></lines></class>'
+        f"{empty}</classes></package></packages></coverage>",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+
+    assert main(
+        [
+            "--coverage-xml", "coverage.cobertura.xml",
+            "--source-dirs", "src",
+            "--language", "csharp",
+            "--output", "out.json",
+        ]
+    ) == 0
+
+    data = json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))
+    assert [(item["function"], item["lines_total"]) for item in data["functions"]] == [("MapTodos", 2)]
