@@ -6,6 +6,8 @@ namespace App\Billing;
 
 final class Pricing
 {
+    use Rounding;
+
     public static function compute(int $unitPrice, int $quantity): int
     {
         return $unitPrice * $quantity;
@@ -14,5 +16,10 @@ final class Pricing
     public static function discount(int $amount, int $percent): int
     {
         return $amount - intdiv($amount * $percent, 100);
+    }
+
+    public static function withTax(int $amount): int
+    {
+        return self::roundToTen(Tax::apply($amount));
     }
 }

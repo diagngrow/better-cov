@@ -11,5 +11,6 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Acme.Billing/Acme.Billing.csproj" />
+    <ProjectReference Include="../../src/Acme.Worker/Acme.Worker.csproj" />
   </ItemGroup>
 </Project>

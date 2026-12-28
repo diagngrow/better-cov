@@ -48,7 +48,10 @@ generate() {
     real_csharp)
       # dotnet cannot create its named mutexes as a non-root user in this image: run as root,
       # then hand the report back to the current user and drop bin/obj inside the container.
+      # VSTEST_DISABLE_ARTIFACTS_DIRECTORY_VERIFICATION: without it, dotnet test fails to
+      # check its artifacts directory in this image under Docker on arm64.
       docker run --rm -e DOTNET_NOLOGO=1 -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+        -e VSTEST_DISABLE_ARTIFACTS_DIRECTORY_VERIFICATION=1 \
         -v "$PROJECTS/$project:/work" -w /work mcr.microsoft.com/dotnet/sdk:8.0 sh -c \
         "dotnet test tests/Acme.Billing.Tests --collect:'XPlat Code Coverage' --results-directory /tmp/results -v q \
          && cp /tmp/results/*/coverage.cobertura.xml coverage/coverage.cobertura.xml; \

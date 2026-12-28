@@ -13,4 +13,9 @@ final class PricingTest extends TestCase
     {
         self::assertSame(12, Pricing::compute(4, 3));
     }
+
+    public function testWithTaxAddsTaxThenRoundsToTen(): void
+    {
+        self::assertSame(120, Pricing::withTax(100));
+    }
 }
