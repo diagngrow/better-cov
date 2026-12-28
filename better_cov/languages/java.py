@@ -1,8 +1,9 @@
 """Java source analysis with Tree-sitter.
 
 Functions are named after their enclosing classes (``Outer.Inner.method``); constructors
-are named ``<init>`` like in JaCoCo reports. Importing a class, statically or not, counts
-for the whole file that declares it: imports produce file-level references.
+are named ``<init>`` like in JaCoCo reports. Using a class counts for the whole file that
+declares it: imports produce file-level references, and so do the classes used without an
+import (same package, fully qualified name, on-demand ``import a.b.*``).
 """
 
 from __future__ import annotations
@@ -119,6 +120,80 @@ def _imported_class(declaration: Node, data: bytes) -> str | None:
         # ``import a.b.*;`` names a package, not one file.
         return None
     return qualified or None
+
+
+#: Separates the candidates of an implicit reference, tried in order (see ``resolve_import``).
+_ALTERNATIVES = "|"
+
+
+def _package(root: Node, data: bytes) -> str:
+    declaration = next((n for n in root.named_children if n.type == "package_declaration"), None)
+    if declaration is None:
+        return ""
+    path = next(
+        (c for c in declaration.named_children if c.type in {"identifier", "scoped_identifier"}),
+        None,
+    )
+    return "" if path is None else ".".join(_identifiers(path, data))
+
+
+def _walk(root: Node) -> Iterator[Node]:
+    """Yield every named node below ``root``, in source order."""
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(reversed(node.named_children))
+
+
+def _segments(node: Node, data: bytes) -> list[str]:
+    """Identifiers of a (scoped) type name, ``a.b.C`` → ``["a", "b", "C"]``."""
+    if node.type in {"type_identifier", "identifier"}:
+        return [_text(node, data)]
+    return [segment for child in node.named_children for segment in _segments(child, data)]
+
+
+def _is_class_name(name: str) -> bool:
+    return name[:1].isupper()
+
+
+def _used_names(root: Node, data: bytes) -> tuple[list[str], list[str], set[str]]:
+    """Return the simple class names used, the qualified names written, and the names the
+    file declares itself (its types and type parameters), in source order."""
+    simple: list[str] = []
+    qualified: list[str] = []
+    declared: set[str] = set()
+    for node in _walk(root):
+        parent = node.parent
+        if node.type in _TYPE_DECLARATIONS:
+            declared.add(_text(node.child_by_field_name("name"), data))
+        elif node.type == "type_parameter":
+            first = next(iter(node.named_children), None)
+            if first is not None:
+                declared.add(_text(first, data))
+        elif node.type == "type_identifier":
+            if parent is not None and parent.type in {"scoped_type_identifier", "type_parameter"}:
+                continue
+            simple.append(_text(node, data))
+        elif node.type == "scoped_type_identifier":
+            if parent is not None and parent.type == "scoped_type_identifier":
+                continue
+            segments = _segments(node, data)
+            if _is_class_name(segments[0]):
+                simple.append(segments[0])  # ``Outer.Inner``: the file of ``Outer``.
+            else:
+                qualified.append(".".join(segments))
+        elif node.type in {"method_invocation", "field_access"}:
+            target = node.child_by_field_name("object")
+            if target is not None and target.type == "identifier":
+                name = _text(target, data)
+                if _is_class_name(name):
+                    simple.append(name)  # ``Rates.rate()``: a static access.
+        elif node.type in {"marker_annotation", "annotation"}:
+            name = node.child_by_field_name("name")
+            if name is not None and name.type == "identifier":
+                simple.append(_text(name, data))
+    return simple, qualified, declared
 
 
 def _path_suffix_index(source_files: list[Path]) -> dict[str, tuple[Path, ...]]:
@@ -627,13 +702,43 @@ class JavaLanguageAdapter(LanguageAdapter):
         return ranges
 
     def extract_imports(self, source: str, suffix: str) -> list[ImportReference]:
+        """Return the classes the file uses, one file-level reference per class.
+
+        Explicit imports first; then the fully qualified names written in the code; then
+        each simple class name neither imported nor declared by the file, as the
+        alternatives Java tries in order: the file's own package, then every on-demand
+        import (``import a.b.*``). An alternative that names no scanned file (a JDK class)
+        does not resolve and does not count.
+        """
         root, data = _parse(source)
-        modules = (
-            _imported_class(node, data)
-            for node in root.named_children
-            if node.type == "import_declaration"
-        )
-        return [ImportReference(module) for module in dict.fromkeys(m for m in modules if m)]
+        modules: list[str] = []
+        imported: set[str] = set()
+        on_demand: list[str] = []
+        for node in root.named_children:
+            if node.type != "import_declaration":
+                continue
+            module = _imported_class(node, data)
+            if module:
+                modules.append(module)
+                if not any(child.type == "static" for child in node.children):
+                    imported.add(module.rpartition(".")[2])
+            elif not any(child.type == "static" for child in node.children):
+                path = next(
+                    (c for c in node.named_children if c.type in {"identifier", "scoped_identifier"}),
+                    None,
+                )
+                if path is not None:
+                    on_demand.append(".".join(_identifiers(path, data)))
+        package = _package(root, data)
+        simple, qualified, declared = _used_names(root, data)
+        modules.extend(qualified)
+        packages = [package] if package else []
+        packages.extend(p for p in on_demand if p not in packages)
+        for name in simple:
+            if name in imported or name in declared or not packages:
+                continue
+            modules.append(_ALTERNATIVES.join(f"{p}.{name}" for p in packages))
+        return [ImportReference(module) for module in dict.fromkeys(modules)]
 
     def resolve_import(
         self,
@@ -649,8 +754,15 @@ class JavaLanguageAdapter(LanguageAdapter):
         several modules hold the same class file, only those the importer's Maven or Gradle
         module can see (itself and its in-tree dependencies, transitively) are kept, and the
         one closest to the importer wins; without a visible one, every candidate competes.
-        Classes outside the scanned files do not resolve.
+        Classes outside the scanned files do not resolve. An implicit reference lists
+        alternatives separated by ``|``: the first one that resolves wins.
         """
+        if _ALTERNATIVES in module:
+            for alternative in module.split(_ALTERNATIVES):
+                resolved = self.resolve_import(alternative, importer, source_files, source_dirs)
+                if resolved is not None:
+                    return resolved
+            return None
         parts = module.split(".")
         index = self._index(source_files)
         for length in range(len(parts), 1, -1):
