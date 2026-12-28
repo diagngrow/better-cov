@@ -169,8 +169,8 @@ usage: better_cov [-h] [--coverage-xml PATH] [--source-dirs DIR [DIR ...]]
 | `--min-score` | — | Fail with exit code 1 if the score is below this percentage |
 | `--min-importance` | `0.1` | Floor importance for functions with zero imports |
 | `--top-n` | `10` | Number of functions shown in console and Markdown reports |
-| `--jobs` | number of CPUs | Source files analysed in parallel; the result is identical whatever the value |
-| `--cache-dir` | — | Reuse per-file analyses between runs (e.g. in CI); modified files are analysed again. Nothing is written without it |
+| `--jobs` | `1` | Worker processes analysing source files; the result is identical whatever the value (see [Performance](#performance)) |
+| `--cache-dir` | — | Reuse per-file analyses between runs (e.g. in CI): imports, and for Python, JavaScript, TypeScript, Vue and PHP also function ranges and exports, so a cached file is not read again. Modified files are analysed again. Nothing is written without it |
 | `--untested-core-percentile` | `0.9` | Importance percentile (0 to 1) from which a file belongs to the core of the code base |
 | `--untested-core-coverage` | `0.5` | A core file whose coverage (0 to 1) is below this rate is flagged as untested core |
 
@@ -239,6 +239,20 @@ The console report shows weighted and raw coverage plus the most important funct
 - `uncovered_functions`: its functions with no covered line, from the most to the least imported.
 
 Files that are missing from the coverage report are neither listed nor ranked.
+
+## Performance
+
+Measured on one machine (10 CPUs, median of 5 interleaved runs, `scripts/benchmark.py`) on [element-plus](https://github.com/element-plus/element-plus) at commit `d2d7112f80b2dc1c2c6b5fb142ae45a726cac07a` (2,257 TypeScript, JavaScript and Vue files, a Cobertura report listing every line):
+
+| | Wall time | CPU time (user + system) | Peak memory |
+|---|---:|---:|---:|
+| 0.3.0 (does not analyse `.vue` files) | 17.3 s | 17.1 s | 125 MB |
+| 0.4.0, default (`--jobs 1`) | 4.4 s | 4.3 s | 94 MB |
+| 0.4.0, `--jobs 4` | 3.9 s | 5.2 s | 95 MB |
+| 0.4.0, `--jobs 10` | 3.7 s | 6.3 s | 93 MB |
+| 0.4.0, warm `--cache-dir` | 3.6 s | 3.4 s | 94 MB |
+
+`--jobs` defaults to `1`: on a code base of a few hundred files, workers are slower than a single process and use several times its CPU time (191 files: 0.43 s with `--jobs 1`, 0.57 s with `--jobs 10`). Raise it only for large code bases, where it saves about 15 % of the wall time for more CPU time. A warm `--cache-dir` reads the stored analyses in the main process, without any worker.
 
 ## Known limits
 

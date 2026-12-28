@@ -3,9 +3,11 @@
 
 Each variant is a command line that runs better-cov (an installed version, another
 virtual environment, ``uvx --from better-cov==0.3.0 better-cov``...). For every
-repository and variant, the command runs ``--repeat`` times in a fresh process; the
-median wall time, user CPU time and peak memory (RSS of the child processes) are kept
-and printed as a Markdown table. Repositories are named by their main language and
+repository, the variants run in turn ``--repeat`` times, each in a fresh process; the
+median wall time, user and system CPU time and peak memory (RSS of the child
+processes) of each variant are printed as a Markdown table. A variant whose label
+contains ``cache`` uses its own directory below ``--cache-dir``, emptied before each run
+when the label also contains ``cold``; a ``warm`` one is filled by its first run. Repositories are named by their main language and
 their number of source files only: the table can be published without naming them.
 
 The sources are the repository's ``src/`` directory when it has one (as the CLI does
@@ -70,6 +72,7 @@ _REPORTS = (
 class Measure:
     wall: float
     user: float
+    system: float
     rss_mb: float
 
 
@@ -128,7 +131,7 @@ def measure_once(command: list[str], cwd: Path) -> Measure:
     if probe.returncode != 0:
         raise RuntimeError(f"command failed: {shlex.join(command)}\n{probe.stderr[-2000:]}")
     data = json.loads(probe.stdout.strip().splitlines()[-1])
-    return Measure(data["wall"], data["user"], data["rss_mb"])
+    return Measure(data["wall"], data["user"], data["system"], data["rss_mb"])
 
 
 def _measure_child(command: list[str]) -> int:
@@ -143,7 +146,16 @@ def _measure_child(command: list[str]) -> int:
     if completed.returncode != 0:
         sys.stderr.write(completed.stderr.decode("utf-8", errors="replace"))
         return completed.returncode
-    print(json.dumps({"wall": wall, "user": usage.ru_utime, "rss_mb": usage.ru_maxrss / divisor}))
+    print(
+        json.dumps(
+            {
+                "wall": wall,
+                "user": usage.ru_utime,
+                "system": usage.ru_stime,
+                "rss_mb": usage.ru_maxrss / divisor,
+            }
+        )
+    )
     return 0
 
 
@@ -175,8 +187,8 @@ def main(argv: list[str] | None = None) -> int:
         label, _, command = raw.partition("=")
         variants.append((label.strip(), shlex.split(command)))
 
-    print("| Repository | Variant | Wall (s) | User CPU (s) | Peak RSS (MB) |")
-    print("| --- | --- | ---: | ---: | ---: |")
+    print("| Repository | Variant | Wall (s) | User CPU (s) | System CPU (s) | Peak RSS (MB) |")
+    print("| --- | --- | ---: | ---: | ---: | ---: |")
     with tempfile.TemporaryDirectory() as scratch:
         for index, repository in enumerate(args.repositories):
             root = repository.expanduser().resolve()
@@ -188,6 +200,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             # better-cov only writes its output below the current directory.
             output = Path("out.json")
+            commands = []
             for label, command in variants:
                 full = [
                     *command,
@@ -198,19 +211,26 @@ def main(argv: list[str] | None = None) -> int:
                     "--top-n", "0",
                 ]
                 if "cache" in label and args.cache_dir is not None:
-                    full += ["--cache-dir", str(args.cache_dir)]
-                    if "cold" in label:
-                        subprocess.run(["rm", "-rf", str(args.cache_dir)], check=False)
-                measures = []
-                for _ in range(args.repeat):
+                    full += ["--cache-dir", str(args.cache_dir / label.replace(" ", "_"))]
+                commands.append((label, full))
+            # Variants alternate within each repetition: a warm-up or a busy moment of
+            # the machine does not favour one of them.
+            measures: dict[str, list[Measure]] = {label: [] for label, _ in commands}
+            for _ in range(args.repeat):
+                for label, full in commands:
                     if "cold" in label and args.cache_dir is not None:
-                        subprocess.run(["rm", "-rf", str(args.cache_dir)], check=False)
-                    measures.append(measure_once(full, Path(scratch)))
+                        subprocess.run(
+                            ["rm", "-rf", str(args.cache_dir / label.replace(" ", "_"))], check=False
+                        )
+                    measures[label].append(measure_once(full, Path(scratch)))
+            for label, _ in commands:
+                runs = measures[label]
                 print(
                     f"| {describe(files)} | {label} "
-                    f"| {statistics.median(m.wall for m in measures):.2f} "
-                    f"| {statistics.median(m.user for m in measures):.2f} "
-                    f"| {statistics.median(m.rss_mb for m in measures):.0f} |",
+                    f"| {statistics.median(m.wall for m in runs):.2f} "
+                    f"| {statistics.median(m.user for m in runs):.2f} "
+                    f"| {statistics.median(m.system for m in runs):.2f} "
+                    f"| {statistics.median(m.rss_mb for m in runs):.0f} |",
                     flush=True,
                 )
     return 0
