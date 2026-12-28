@@ -4,13 +4,15 @@ Each source method becomes one function named ``Class.method`` (nested classes
 ``Outer$Inner`` become ``Outer.Inner``; a unique constructor keeps JaCoCo's ``<init>``;
 overloads are ``Class.method(int, String)``, see ``parsers.method_names``). Lambdas
 (``lambda$total$0``) count in their enclosing method. Its file is the package path
-joined with the class's ``sourcefilename``, e.g. ``com/acme/billing/Pricing.java``.
+joined with the class's ``sourcefilename`` (``com/acme/billing/Pricing.java``), located
+among the scanned files and named relative to the repository
+(``src/main/java/com/acme/billing/Pricing.java``); a file not found keeps the report path.
 Coverage comes from the methods' ``LINE`` counters; each file's own counter, which
 counts every line once, gives ``file_lines``.
 
 An aggregated report (``jacoco:report-aggregate``) holds one ``<group>`` per module, and
-two modules may hold the same package and file name: a grouped file is named by the
-scanned file of that module (relative to the repository), else ``<group>/<package>/<file>``.
+two modules may hold the same package and file name: a grouped file is located in the
+module named by its group, else named ``<group>/<package>/<file>``.
 """
 
 from __future__ import annotations
@@ -75,13 +77,12 @@ class _FileNamer:
 
     def name(self, groups: tuple[str, ...], package_name: str, source: str) -> str:
         relative = f"{package_name}/{source}" if package_name else source
-        if not groups:
-            return relative
         key = (groups, relative)
         if key not in self._names:
             located = None
             if self._locator is not None:
-                located = self._locator.locate(relative, module=groups[-1] or None)
+                module = groups[-1] if groups and groups[-1] else None
+                located = self._locator.locate(relative, module=module)
             if located is not None and self._display is not None:
                 self._names[key] = self._display.name(located)
             else:
