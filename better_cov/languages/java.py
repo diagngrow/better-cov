@@ -283,6 +283,12 @@ def _used_names(root: Node, data: bytes) -> tuple[list[str], list[str], set[str]
             name = node.child_by_field_name("name")
             if name is not None and name.type == "identifier":
                 simple.append(_text(name, data))
+            elif name is not None and name.type == "scoped_identifier":
+                segments = list(_identifiers(name, data))
+                if _is_class_name(segments[0]):
+                    simple.append(segments[0])  # ``@Outer.Ann``: the file of ``Outer``.
+                else:
+                    qualified.append(".".join(segments))  # ``@com.acme.Ann``
     if variables:
         dropped = {position for position, head in expression_chains if head in variables}
         qualified = [name for position, name in enumerate(qualified) if position not in dropped]
@@ -868,8 +874,16 @@ class JavaLanguageAdapter(LanguageAdapter):
             module = _imported_class(node, data)
             if module:
                 modules.append(module)
-                if not any(child.type == "static" for child in node.children):
+                is_static = any(child.type == "static" for child in node.children)
+                if not is_static:
                     imported.add(module.rpartition(".")[2])
+                elif not any(child.type == "asterisk" for child in node.named_children):
+                    # ``import static a.b.Outer.Inner;`` may import a nested type: it then
+                    # shadows a homonym of the file's own package (JLS 6.4.1).
+                    path = next(
+                        c for c in node.named_children if c.type in {"identifier", "scoped_identifier"}
+                    )
+                    imported.add(list(_identifiers(path, data))[-1])
             elif not any(child.type == "static" for child in node.children):
                 path = next(
                     (c for c in node.named_children if c.type in {"identifier", "scoped_identifier"}),

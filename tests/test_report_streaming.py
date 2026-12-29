@@ -45,3 +45,20 @@ def test_sources_written_after_the_classes_give_the_same_result(tmp_path) -> Non
     assert first == last
     assert first[0] == [("src/Billing/Pricing.php", "rate", 1, 1)]
     assert first[1] == {"src/Billing/Pricing.php": (1, 2)}
+
+
+def test_a_report_read_again_keeps_no_file_named_by_the_aborted_pass(tmp_path) -> None:
+    """Without its late ``<sources>``, the first pass names ``a/Billing/Pricing.php``; the
+    second one, with them, ``b/Billing/Pricing.php``. Only the second name stays in
+    ``file_paths``: a stale one could lengthen later names."""
+    for folder in ("a", "b"):
+        _project(tmp_path / folder)
+    sources = f"<sources><source>{tmp_path / 'b' / 'src'}</source></sources>"
+    packages = f"<packages><package><classes>{_CLASS}</classes></package></packages>"
+    report = tmp_path / "late.xml"
+    report.write_text(f"<coverage>{packages}{sources}</coverage>", encoding="utf-8")
+
+    parsed = parse_coverage_report(report, [tmp_path / "a" / "src"], language="php", base_dir=tmp_path)
+
+    assert list(parsed.file_lines) == ["b/src/Billing/Pricing.php"]
+    assert list(parsed.file_paths) == ["b/src/Billing/Pricing.php"]

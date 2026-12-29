@@ -7,6 +7,8 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import pytest
+
 _SCRIPT = Path(__file__).parent.parent / "scripts" / "benchmark.py"
 
 
@@ -33,3 +35,12 @@ def test_minimal_report_escapes_a_project_path_with_xml_characters(tmp_path) -> 
     assert parsed.findtext("sources/source") == str(root)
     lines = [line.get("number") for line in parsed.iter("line")]
     assert lines == ["1", "3"]
+
+
+def test_repeat_below_one_is_refused(capsys) -> None:
+    """``--repeat 0`` would end in the median of no run: argparse refuses it up front."""
+    for value in ("0", "-2"):
+        with pytest.raises(SystemExit) as exit_info:
+            _benchmark().main(["repo", "--variant", "a=better-cov", "--repeat", value])
+        assert exit_info.value.code == 2
+        assert "must be at least 1" in capsys.readouterr().err

@@ -160,6 +160,14 @@ def _measure_child(command: list[str]) -> int:
     return 0
 
 
+def _positive_int(value: str) -> int:
+    """``--repeat`` needs at least one run: the median of no run is undefined."""
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {number}")
+    return number
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--measure"]:
@@ -173,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         metavar="LABEL=COMMAND",
         help="Label and command line running better-cov (repeatable)",
     )
-    parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--repeat", type=_positive_int, default=3)
     parser.add_argument("--language", default="auto")
     parser.add_argument(
         "--cache-dir",

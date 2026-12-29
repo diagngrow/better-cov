@@ -368,3 +368,67 @@ def test_the_package_of_a_candidate_is_read_past_comments_and_annotations(tmp_pa
     assert _file_package(annotated) == "com.acme.util"
     assert _file_package(bare) == ""
     assert _file_package(tmp_path / "missing.java") is None
+
+
+def test_a_type_brought_by_a_static_import_shadows_a_same_package_homonym() -> None:
+    """``import static com.lib.Outer.Inner;`` brings the nested type ``Inner``: javac uses
+    it, not ``com.app.Inner`` (JLS 6.4.1). No implicit reference to the package is made."""
+    modules = _modules(
+        "package com.app;\n"
+        "import static com.lib.Outer.Inner;\n"
+        "class Job {\n"
+        "    private Inner inner;\n"
+        "}\n"
+    )
+
+    assert "com.lib.Outer" in modules
+    assert not any(module.startswith("com.app.Inner") for module in modules)
+
+
+def test_a_static_import_does_not_make_a_same_package_homonym_important(tmp_path) -> None:
+    """End to end: ``com/app/Inner.java`` stays at 0 when ``Job`` uses the ``Inner`` of a
+    static import."""
+    inner = _class(tmp_path, "com.app", "Inner")
+    outer = _class(tmp_path, "com.lib", "Outer", "    public static class Inner {}\n")
+    job = _class(
+        tmp_path,
+        "com.app",
+        "Job",
+        "    private Inner inner;\n",
+        imports="import static com.lib.Outer.Inner;\n\n",
+    )
+
+    scores = _import_scores(tmp_path, [inner, outer, job])
+
+    assert scores["Inner"] == 0
+    assert scores["Outer"] > 0
+
+
+def test_fully_qualified_annotations_give_their_class() -> None:
+    """``@com.acme.Ann`` and ``@com.acme.Tag(1)`` name their class; ``@Outer.Ann`` names the
+    file of ``Outer``."""
+    modules = _modules(
+        "package com.app;\n"
+        "@com.acme.Ann\n"
+        "class Job {\n"
+        "    @com.acme.Tag(1)\n"
+        "    void run() {}\n"
+        "    @Outer.Ann\n"
+        "    void go() {}\n"
+        "}\n"
+    )
+
+    assert "com.acme.Ann" in modules
+    assert "com.acme.Tag" in modules
+    assert "com.app.Outer" in modules
+
+
+def test_a_fully_qualified_annotation_counts(tmp_path) -> None:
+    """End to end: ``@com.acme.core.Audited`` makes the file of ``Audited`` important (it
+    declares a method here so that it has a score to read)."""
+    audited = _class(tmp_path, "com.acme.core", "Audited")
+    job = _class(tmp_path, "com.acme.app", "Job", "    @com.acme.core.Audited\n    void run() {}\n")
+
+    scores = _import_scores(tmp_path, [audited, job])
+
+    assert scores["Audited"] > 0

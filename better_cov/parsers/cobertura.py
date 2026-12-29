@@ -469,6 +469,7 @@ def parse_coverage_report(
         # whole report at once instead, sources first.
         root = ET.parse(path).getroot()
         filenames = [cls.get("filename", "") for cls in root.iter("class")]
+        namer = DisplayPaths(base, scanned_roots)  # Fresh: the aborted pass named files.
         reader = _ClassReader(language, xml_dir, scanned_roots, namer, base, lambda: filenames)
         for source in root.findall(".//sources/source"):
             if source.text and source.text.strip():
