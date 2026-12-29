@@ -100,3 +100,34 @@ def test_a_commented_out_template_tag_inside_the_template_keeps_the_script(comme
 
     assert [script.lang for script in scripts] == ["ts"]
     assert "function f() { return 1 }" in scripts[0].source.splitlines()
+
+
+def test_an_unclosed_interpolation_stops_at_the_end_of_the_template() -> None:
+    """A lone ``{{`` (text under ``v-pre``) does not hide the ``<script>`` after the
+    template: the component keeps its functions."""
+    source = (
+        "<template><p v-pre>Write {{ to start a mustache</p></template>\n"
+        '<script setup lang="ts">\n'
+        "function run() {}\n"
+        "</script>\n"
+    )
+
+    scripts = extract_scripts(source)
+
+    assert [script.lang for script in scripts] == ["ts"]
+    assert "function run() {}" in scripts[0].source
+
+
+def test_an_unclosed_interpolation_in_a_nested_template_keeps_the_root_open() -> None:
+    """The unclosed ``{{`` stops at the nested ``</template>``: the root template still
+    ends at its own closing tag, and a ``<script>`` written as text inside it is skipped."""
+    source = (
+        "<template><template v-if=\"ok\">{{ </template>"
+        "<p>'<script>fake()</script>'</p></template>\n"
+        "<script>\nfunction real() {}\n</script>\n"
+    )
+
+    scripts = extract_scripts(source)
+
+    assert len(scripts) == 1
+    assert "real" in scripts[0].source and "fake" not in scripts[0].source

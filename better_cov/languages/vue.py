@@ -35,10 +35,11 @@ _SCRIPT = re.compile(
 #: attribute values are read whole, like in ``_SCRIPT``: ``v-if="a < b"`` stays one tag.
 #: HTML comments, interpolations and the other tags are matched too, then ignored: a
 #: commented-out ``<template>`` does not nest, while ``<!--`` written in an attribute
-#: value or in ``{{ ... }}`` is text, not a comment. An unclosed comment or interpolation
-#: runs to the end of the file (the scan stays linear).
+#: value or in ``{{ ... }}`` is text, not a comment. An unclosed comment runs to the end
+#: of the file (the scan stays linear); an unclosed ``{{`` (text under ``v-pre``) stops
+#: at the next ``</template>``, so that the script blocks after it are still read.
 _TEMPLATE_TAG = re.compile(
-    r"(?P<skip><!--.*?(?:-->|\Z)|\{\{.*?(?:\}\}|\Z))"
+    r"(?P<skip><!--.*?(?:-->|\Z)|\{\{.*?(?:\}\}|(?=</template\b)|\Z))"
     r"|<(?P<close>/?)template\b(?:[^<>\"'/]|\"[^\"]*\"|'[^']*'|/(?!>))*(?P<self>/?)>"
     r"|(?P<other><[a-z][^\s/<>\"']*(?:[\s/](?:[^<>\"']|\"[^\"]*\"|'[^']*')*)?>)",
     re.DOTALL | re.IGNORECASE,
