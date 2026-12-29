@@ -15,7 +15,9 @@ class DisplayPaths:
     A name designates one file (AC-7). Source roots outside ``base`` that end alike
     (``/a/src`` and ``/b/src``) are named with enough of their parent directories to
     tell them apart (``a/src/P.php``, ``b/src/P.php``); a name still taken by another
-    file (a repository file, say) gets parent directories of the file until it is free.
+    file gets parent directories of the file until it is free. A file of the repository
+    always keeps its relative name: a file from outside never takes the name of one,
+    whatever the order the report names them in.
 
     ``located`` keeps the complete path behind each short name: importance is looked
     up with it, so that ``Pricing.php`` never matches ``Legacy/Pricing.php`` as a path
@@ -37,7 +39,8 @@ class DisplayPaths:
             short = self._short_name(resolved)
             if short is None:
                 return str(path)
-            name = self._free_name(resolved, short)
+            inside = resolved.is_relative_to(self._base)
+            name = short.as_posix() if inside else self._free_name(resolved, short)
             self._names[resolved] = name
             self.located[name] = str(resolved)
         return self._names[resolved]
@@ -58,7 +61,7 @@ class DisplayPaths:
         parts = resolved.parts
         for size in range(len(short.parts), len(parts)):
             name = Path(*parts[len(parts) - size :]).as_posix()
-            if name not in self.located:
+            if name not in self.located and not self._base.joinpath(name).exists():
                 return name
         return str(resolved)
 
