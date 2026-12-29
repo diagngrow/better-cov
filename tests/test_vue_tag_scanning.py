@@ -245,3 +245,47 @@ def test_an_unclosed_interpolation_never_loses_the_root_script(between: str) -> 
 
     assert [script.lang for script in scripts] == ["ts"]
     assert "function run() {}" in scripts[0].source
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "<docs>\nWrap the slot in a <template #header> element.\n</docs>\n",
+        '<i18n>{"en":{"hint":"Use <template> tags"}}</i18n>\n',
+        "<docs>\n<template #header>\n  <h1>Title</h1>\n</docs>\n",
+    ],
+)
+def test_a_template_written_in_a_custom_block_does_not_hide_the_script(block) -> None:
+    """Only a root ``<template>`` is skipped: one written as text in a custom block
+    (``<docs>``, ``<i18n>``) never swallows the script blocks that follow."""
+    source = "<template><div/></template>\n" + block + "<script setup>\nimport X from './x'\n</script>\n"
+
+    scripts = extract_scripts(source)
+
+    assert [script.lang for script in scripts] == ["js"]
+    assert "import X from './x'" in scripts[0].source
+
+
+def test_a_script_written_in_a_custom_block_is_not_read() -> None:
+    """A ``<script>`` quoted in a ``<docs>`` block is documentation, not code."""
+    source = (
+        "<docs>\nExample:\n<script>\nimport Doc from './doc'\n</script>\n</docs>\n"
+        "<script setup>\nimport X from './x'\n</script>\n"
+    )
+
+    scripts = extract_scripts(source)
+
+    assert len(scripts) == 1
+    assert "import X from './x'" in scripts[0].source
+    assert "Doc" not in scripts[0].source
+
+
+def test_unclosed_custom_blocks_do_not_hide_the_script() -> None:
+    """Root blocks that never close are not skipped (and many of them keep the scan
+    linear: no duration is asserted, spec #147 D-7)."""
+    source = "".join(f"<block{i}>\n" for i in range(5000)) + "<script>\nimport X from './x'\n</script>\n"
+
+    scripts = extract_scripts(source)
+
+    assert len(scripts) == 1
+    assert "import X from './x'" in scripts[0].source

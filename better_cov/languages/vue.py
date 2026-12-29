@@ -8,6 +8,7 @@ coverage report. Blocks are grouped by ``lang`` because each group needs its own
 
 from __future__ import annotations
 
+import bisect
 import re
 from dataclasses import dataclass
 
@@ -23,7 +24,10 @@ _DEFAULT_LANG = "js"
 #: (``generic="T extends X<Y>"``); an unquoted ``<`` cannot belong to a tag, which keeps
 #: the scan linear on unfinished files. An unclosed comment or ``<script>`` runs to the end
 #: of the file, for the same reason. A root ``<template>`` block is skipped whole (see
-#: ``_TEMPLATE_TAG``): its expressions may hold ``'<script>'`` or ``'<!--'`` as text.
+#: ``_TEMPLATE_TAG``): its expressions may hold ``'<script>'`` or ``'<!--'`` as text. Any
+#: other block opened at the start of a line (``<docs>``, ``<i18n>``, ``<style>``) is
+#: skipped up to its closing tag (see ``_block_end``): a ``<template>`` written in it is
+#: text, which would otherwise open a template that never closes.
 _SCRIPT = re.compile(
     r"<!--.*?(?:-->|\Z)"
     r"|<script\b(?P<attrs>(?:[^<>\"']|\"[^\"]*\"|'[^']*')*?)(?:/>|>(?P<body>.*?)(?:</script\s*>|\Z))"
@@ -66,6 +70,7 @@ _TEMPLATE_TAG_WITHOUT_INTERPOLATIONS = re.compile(
 )
 #: ``lang`` itself, not an attribute that merely ends with it (``data-lang``).
 _LANG = re.compile(r"""(?<![\w-])lang\s*=\s*["']?(?P<lang>[a-z]+)""", re.IGNORECASE)
+_CLOSING_TAG = re.compile(r"</(?P<name>[a-z][^\s/<>\"']*)\s*>", re.IGNORECASE)
 _NOT_LINE_BREAK = re.compile(r"[^\r\n]")
 
 
@@ -108,14 +113,46 @@ def extract_scripts(source: str) -> list[VueScript]:
     are ignored.
     """
     spans_by_lang: dict[str, list[tuple[int, int]]] = {}
+    closings: dict[str, list[tuple[int, int]]] | None = None
     position = 0
     while (match := _SCRIPT.search(source, position)) is not None:
         position = match.end()
+        tag = (match.group("tag") or "").lower()
         if match.group("body") is not None:
             spans_by_lang.setdefault(_lang(match.group("attrs")), []).append(match.span("body"))
-        elif (match.group("tag") or "").lower() == "template" and not match.group().endswith("/>"):
+        elif not tag or match.group().endswith("/>"):
+            continue
+        elif tag == "template":
             position = _template_end(source, position)
+        elif _starts_line(source, match.start()):
+            if closings is None:
+                closings = _closing_tags(source)
+            position = _block_end(source, tag, position, closings)
     return [VueScript(_keep_spans(source, spans), lang) for lang, spans in spans_by_lang.items()]
+
+
+def _starts_line(source: str, position: int) -> bool:
+    return position == 0 or source[position - 1] in "\r\n"
+
+
+def _block_end(
+    source: str, tag: str, start: int, closings: dict[str, list[tuple[int, int]]]
+) -> int:
+    """Return the position after the first ``</tag>`` following ``start``, which closes a
+    root block opened at the start of a line (``<docs>``, ``<i18n>``, ``<style>``), so that
+    its text is skipped whole: a ``<template>`` or ``<script>`` written in it is text. A
+    block that never closes is not skipped. ``closings`` maps each closing tag name to the
+    ``(start, end)`` of its occurrences, read in one pass, so that the scan stays linear."""
+    spans = closings.get(tag, [])
+    index = bisect.bisect_left(spans, (start, 0))
+    return spans[index][1] if index < len(spans) else start
+
+
+def _closing_tags(source: str) -> dict[str, list[tuple[int, int]]]:
+    closings: dict[str, list[tuple[int, int]]] = {}
+    for match in _CLOSING_TAG.finditer(source):
+        closings.setdefault(match.group("name").lower(), []).append(match.span())
+    return closings
 
 
 def _template_end(source: str, start: int) -> int:
