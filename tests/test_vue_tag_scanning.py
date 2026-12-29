@@ -187,3 +187,27 @@ def test_an_unclosed_interpolation_does_not_run_into_a_custom_block() -> None:
 
     assert [script.lang for script in scripts] == ["ts"]
     assert "function run() {}" in scripts[0].source
+
+
+def test_an_unclosed_interpolation_does_not_run_past_a_comment_into_a_custom_block() -> None:
+    """A comment between the root ``</template>`` and a custom block does not let a lone
+    ``{{`` run on to the ``}}`` of that block (review round 4)."""
+    source = (
+        "<template>\n"
+        "  <p v-pre>Write {{ to start</p>\n"
+        "</template>\n"
+        "\n"
+        "<!-- translations -->\n"
+        '<i18n lang="json">\n'
+        '{ "en": { "hello": "Hi" }}\n'
+        "</i18n>\n"
+        "\n"
+        '<script setup lang="ts">\n'
+        "function run() {}\n"
+        "</script>\n"
+    )
+
+    scripts = extract_scripts(source)
+
+    assert [script.lang for script in scripts] == ["ts"]
+    assert "function run() {}" in scripts[0].source
