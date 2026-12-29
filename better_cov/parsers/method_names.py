@@ -36,9 +36,9 @@ _STATIC_NAME = "static"
 _CS_SOURCE = re.compile(r"<([^<>]+)>")
 #: State machine of an ``async`` or iterator method itself (not of a lambda's); the
 #: compiler adds an arity suffix to the one of a generic method (``<GetAsync>d__1`1``).
+_CS_STATE_MACHINE = re.compile(r"^<[^<>]+>d__\d+(?:`\d+)?$")
 #: Arity suffix the compiler adds to a generic class name (``Repo`1``).
 _CS_ARITY = re.compile(r"`\d+")
-_CS_STATE_MACHINE = re.compile(r"^<[^<>]+>d__\d+(?:`\d+)?$")
 _JAVA_LAMBDA = re.compile(r"^lambda\$(?:(?P<method>[^$]+)\$)?\d+$")
 #: Enclosing names that do not name a source method (javac 8 nested lambdas).
 _JAVA_UNKNOWN_ENCLOSING = {None, "null"}
