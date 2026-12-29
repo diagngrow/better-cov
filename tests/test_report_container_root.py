@@ -269,3 +269,153 @@ def test_a_subfolder_mounted_on_its_own_keeps_its_unclaimed_files(tmp_path) -> N
 
     assert locator.locate(entries[0]) == (repository / "src/A.php").resolve()
     assert locator.locate(entries[2]) == (repository / "libs/shared/B.php").resolve()
+
+
+#: The project lives in a subfolder of the repository (``backend/``), mounted at
+#: ``/app`` or ``/var/www`` in the container: each language's entry file, the file it
+#: uses, and their methods, lines and coverage.
+_SUBFOLDER_PROJECTS = {
+    "csharp": (
+        "/app",
+        {
+            "Program.cs": (_PROGRAM, "Run", (5, 8), False),
+            "Services/Foo.cs": (_FOO, "Value", (4, 7), True),
+        },
+    ),
+    "php": (
+        "/var/www",
+        {
+            "index.php": (
+                "<?php\nuse Acme\\Billing\\A;\n\nfunction run()\n{\n    return (new A())->value();\n}\n",
+                "run",
+                (4, 7),
+                False,
+            ),
+            "src/Billing/A.php": (
+                (
+                    "<?php\nnamespace Acme\\Billing;\n\nclass A\n{\n    public function value()\n"
+                    "    {\n        return 1;\n    }\n}\n"
+                ),
+                "value",
+                (6, 9),
+                True,
+            ),
+        },
+    ),
+}
+
+
+def _subfolder_forms(mount: str) -> dict[str, tuple[str, callable]]:
+    """The three report forms of ``_FORMS`` for a project mounted at ``mount``."""
+    relative_mount = mount.lstrip("/")
+    return {
+        "source-app-slash-relative": (f"{mount}/", lambda path: path),
+        "source-app-absolute": (mount, lambda path: f"{mount}/{path}"),
+        "source-root-app-relative": ("/", lambda path: f"{relative_mount}/{path}"),
+    }
+
+
+@pytest.mark.parametrize("source_dirs", ["backend", "."])
+@pytest.mark.parametrize("language", list(_SUBFOLDER_PROJECTS))
+@pytest.mark.parametrize("form", list(_FORMS))
+def test_a_container_entry_of_a_project_in_a_subfolder_is_attached_to_its_file(
+    tmp_path, monkeypatch, form, language, source_dirs
+) -> None:
+    """Regression: the project lives in ``backend/`` and is mounted at ``/app``
+    (``/var/www`` in PHP). Whatever the report form, ``<source>/</source>`` with
+    ``app/Program.cs`` included, both files are found again in ``backend/``, and the
+    used file keeps the highest importance."""
+    mount, files = _SUBFOLDER_PROJECTS[language]
+    source, entry = _subfolder_forms(mount)[form]
+    repository = tmp_path / "repo"
+    for name, (content, *_) in files.items():
+        _write(repository / "backend" / name, content)
+    if language == "php":
+        _write(
+            repository / "backend" / "composer.json",
+            '{"autoload": {"psr-4": {"Acme\\\\": "src/"}}}',
+        )
+    classes = "".join(
+        _cobertura_class(entry(name), method, lines, covered)
+        for name, (_, method, lines, covered) in files.items()
+    )
+    report = _write(
+        tmp_path / "reports" / "coverage.cobertura.xml",
+        f"<coverage><sources><source>{source}</source></sources><packages>"
+        f'<package name="p"><classes>{classes}</classes></package></packages></coverage>',
+    )
+    monkeypatch.chdir(repository)
+
+    code = main(
+        [
+            "--coverage-xml", str(report),
+            "--source-dirs", source_dirs,
+            "--language", language,
+            "--output", "out.json",
+        ]
+    )
+
+    assert code == 0
+    data = json.loads((repository / "out.json").read_text(encoding="utf-8"))
+    assert {item["file"] for item in data["files"]} == {f"backend/{name}" for name in files}
+    entry_file, used_file = (f"backend/{name}" for name in files)
+    used = [item for item in data["functions"] if item["file"] == used_file]
+    assert used and used[0]["importance"] == 1.0
+    assert all(item["file"] in (entry_file, used_file) for item in data["functions"])
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        ["app/Services/Foo.cs", "app/Program.cs", "app/Api/Program.cs", "lib/Other.cs"],
+        ["Services/Foo.cs", "Api/Program.cs"],
+    ],
+)
+def test_a_relative_entry_below_the_root_source_is_located_as_the_absolute_one(
+    tmp_path, entries
+) -> None:
+    """``<source>/</source>`` + ``app/Services/Foo.cs`` is ``/app/Services/Foo.cs``:
+    both forms of every entry are attached to the same file, or both to none."""
+    _project(tmp_path / "backend", ("Program.cs", "Services/Foo.cs"))
+    _write(tmp_path / "Worker" / "Program.cs", _SERVICES_PROGRAM)
+    relative = _locator(["/"], [tmp_path], tmp_path, entries)
+    absolute_entries = [f"/{entry}" for entry in entries]
+    absolute = _locator(["/"], [tmp_path], tmp_path, absolute_entries)
+
+    for entry, absolute_entry in zip(entries, absolute_entries):
+        assert relative.locate(entry) == absolute.locate(absolute_entry)
+
+
+@pytest.mark.parametrize("source", ["/", "/src/"])
+def test_an_entry_of_one_project_is_never_attached_to_a_homonym_of_another(
+    tmp_path, source
+) -> None:
+    """The README's promise: ``Api/Program.cs`` below ``/`` (``/app/Api/Program.cs``) or
+    below a deeper ``<source>`` is never attached to ``Worker/Program.cs``, and below a
+    deeper ``<source>`` a relative entry keeps requiring all its directories:
+    ``Api/Sub/Program.cs`` is never attached to ``Worker/Sub/Program.cs``."""
+    _write(tmp_path / "Worker" / "Program.cs", _PROGRAM)
+    _write(tmp_path / "Worker" / "Sub" / "Program.cs", _PROGRAM)
+    prefix = "app/" if source == "/" else ""
+    entries = [f"{prefix}Api/Program.cs"]
+    if source != "/":
+        entries.append("Api/Sub/Program.cs")
+    locator = _locator([source], [tmp_path], tmp_path, entries)
+
+    for entry in entries:
+        assert locator.locate(entry) is None
+
+
+def test_a_subfolder_root_leaves_an_entry_also_naming_a_file_of_the_repository_root(
+    tmp_path,
+) -> None:
+    """``backend/`` mounted at ``/app``: ``app/Program.cs`` below ``<source>/</source>``
+    names ``backend/Program.cs`` but also the repository's own ``Program.cs``: in
+    doubt, it is attached to nothing, while ``app/Services/Foo.cs`` is still found."""
+    _project(tmp_path / "backend", ("Program.cs", "Services/Foo.cs"))
+    _write(tmp_path / "Program.cs", _PROGRAM)
+    entries = ["app/Program.cs", "app/Services/Foo.cs"]
+    locator = _locator(["/"], [tmp_path / "backend"], tmp_path, entries)
+
+    assert locator.locate(entries[1]) == (tmp_path / "backend/Services/Foo.cs").resolve()
+    assert locator.locate(entries[0]) is None
