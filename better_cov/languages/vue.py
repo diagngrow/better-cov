@@ -38,10 +38,12 @@ _SCRIPT = re.compile(
 #: value or in ``{{ ... }}`` is text, not a comment. An unclosed comment runs to the end
 #: of the file (the scan stays linear). An interpolation runs to its ``}}``, even past a
 #: ``</template>`` written as text (``{{ "</template>" }}``), but never into a root
-#: ``<script>`` or ``<style>`` block (``_ROOT_BLOCK``): an unclosed ``{{`` (text under
-#: ``v-pre``) stops at the next ``</template>``, so that the script blocks after it are
-#: still read, and the ``}}`` of a script's code does not close it.
-_ROOT_BLOCK = r"(?<![^\r\n])<(?:script|style)\b|</template\s*>\s*<(?:script|style)\b"
+#: ``<script>`` or ``<style>`` block, nor past a ``</template>`` followed by a tag
+#: (``_ROOT_BLOCK``), such as a custom block (``<i18n>``, ``<docs>``): an unclosed ``{{``
+#: (text under ``v-pre``) stops at the next ``</template>``, so that the script blocks
+#: after it are still read, and the ``}}`` of a script's or custom block's code does not
+#: close it.
+_ROOT_BLOCK = r"(?<![^\r\n])<(?:script|style)\b|</template\s*>\s*<[a-z]"
 _TEMPLATE_TAG = re.compile(
     r"(?P<skip><!--.*?(?:-->|\Z)"
     rf"|\{{\{{(?:(?!{_ROOT_BLOCK}).)*?\}}\}}"

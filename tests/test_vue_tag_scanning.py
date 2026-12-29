@@ -164,3 +164,26 @@ def test_an_unclosed_interpolation_is_not_closed_by_the_script_code() -> None:
 
     assert [script.lang for script in scripts] == ["ts"]
     assert "function run() {}" in scripts[0].source
+
+
+def test_an_unclosed_interpolation_does_not_run_into_a_custom_block() -> None:
+    """The ``}}`` of a custom block (``<i18n>``) after the template does not close a lone
+    ``{{``: the root template ends at its own closing tag and the script is read."""
+    source = (
+        "<template>\n"
+        "  <p v-pre>Write {{ to start</p>\n"
+        "</template>\n"
+        "\n"
+        '<i18n lang="json">\n'
+        '{ "en": { "hello": "Hi" }}\n'
+        "</i18n>\n"
+        "\n"
+        '<script setup lang="ts">\n'
+        "function run() {}\n"
+        "</script>\n"
+    )
+
+    scripts = extract_scripts(source)
+
+    assert [script.lang for script in scripts] == ["ts"]
+    assert "function run() {}" in scripts[0].source
