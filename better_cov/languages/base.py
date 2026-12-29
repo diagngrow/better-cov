@@ -176,7 +176,11 @@ class ReportFileLocator:
     ``/app/Program.cs`` never describes ``Services/Program.cs``. The rules above are
     the fallback when no root is found, or for an entry outside it, among the files
     outside the repository and those of the repository that no entry below the root
-    describes.
+    describes. The root may be mounted from a subfolder of the repository (``backend``
+    at ``/app``, see ``_container_roots``).
+
+    A relative entry below an absolute ``<source>`` that does not exist on this machine
+    is located as the absolute entry ``<source>/<entry>`` (see ``_mounted``).
     """
 
     def __init__(
@@ -188,7 +192,8 @@ class ReportFileLocator:
     ) -> None:
         self._report_sources = list(report_sources)
         self._report_entries = report_entries
-        self._roots: list[tuple[str, ...]] | None = None
+        self._roots: list[tuple[tuple[str, ...], tuple[str, ...]]] | None = None
+        self._subfolders: set[tuple[str, ...]] = set()
         self._claimed_files: set[Path] | None = None
         self._source_roots = list(source_roots)
         self._base = (base if base is not None else Path.cwd()).expanduser().resolve()
@@ -225,6 +230,45 @@ class ReportFileLocator:
         ``other_groups`` names the report's other ``<group>``s and ``shared`` tells
         whether one of them holds the same relative path (see the class docstring).
         """
+        mounted = self._mounted(filename)
+        if mounted:
+            found = {
+                self._locate(path, module, other_groups, shared, minimum)
+                for path, minimum in mounted
+            } - {None}
+            return found.pop() if len(found) == 1 else None
+        return self._locate(filename, module, other_groups, shared, 0)
+
+    def _mounted(self, filename: str) -> list[tuple[str, int]]:
+        """A relative entry below an absolute report ``<source>`` that does not exist on
+        this machine is the absolute entry ``<source>/<entry>`` (``<source>/</source>``
+        + ``app/Program.cs`` is ``/app/Program.cs``), with the segments it must match.
+
+        Below a ``<source>`` deeper than the root, the entry keeps requiring all its
+        segments, so that ``Api/Sub/Program.cs`` below ``/src/`` is never attached to
+        ``Worker/Sub/Program.cs`` (an absolute entry would only require ``Sub/Program.cs``).
+        A path with ``..`` keeps the rules of relative entries.
+        """
+        own = _path_parts(filename)
+        if _is_absolute(filename) or not own or ".." in own:
+            return []
+        mounted: list[tuple[str, int]] = []
+        for source in self._report_sources:
+            if not _is_absolute(source):
+                continue
+            path = source.rstrip("/\\") + "/" + "/".join(own)
+            if not Path(path).is_file():
+                mounted.append((path, len(own) if _path_parts(source) else 0))
+        return mounted
+
+    def _locate(
+        self,
+        filename: str,
+        module: str | None,
+        other_groups: Collection[str],
+        shared: bool,
+        minimum: int,
+    ) -> Path | None:
         own = _path_parts(filename)
         wanted = [_path_parts(f"{source}/{filename}") for source in self._report_sources]
         wanted.append(own)
@@ -233,19 +277,17 @@ class ReportFileLocator:
             return None
         outside_repository = False
         if module is None and self._report_entries is not None:
-            container_paths = self._container_paths(filename)
+            container_paths = self._container_paths(filename, minimum)
             roots = self._container_roots() if container_paths else []
-            below = [
-                path[len(root) :]
-                for path in container_paths
-                for root in roots
-                if len(path) > len(root) and path[: len(root)] == root
-            ]
+            below = self._below_roots(container_paths, roots)
+            if below is None:
+                return None
             if below:
                 return self._in_repository(below, name)
             outside_repository = bool(roots)
-        required = (
-            min(2, len(self._below_source(own))) if _is_absolute(filename) else _known_length(own)
+        required = max(
+            minimum,
+            min(2, len(self._below_source(own))) if _is_absolute(filename) else _known_length(own),
         )
         candidates = [
             candidate
@@ -284,54 +326,138 @@ class ReportFileLocator:
                 best.append(candidate)
         return best[0] if len(best) == 1 else None
 
-    def _container_paths(self, filename: str) -> list[tuple[str, ...]]:
+    def _container_paths(
+        self, filename: str, minimum: int = 0
+    ) -> list[tuple[tuple[str, ...], int]]:
         """The entry's paths in the container: itself when absolute, else below each
-        absolute report ``<source>``. A path with ``..`` is left out."""
+        absolute report ``<source>``. A path with ``..`` is left out.
+
+        Each path comes with the number of its last segments that a subfolder of the
+        repository must hold to be mounted above them: all the segments of a relative
+        entry below a ``<source>`` deeper than the root (``minimum`` for an absolute
+        entry that stands for one, see ``_mounted``), none otherwise."""
         own = _path_parts(filename)
         if _is_absolute(filename):
-            paths = [own]
+            paths = [(own, minimum)]
         else:
             paths = [
-                _path_parts(source) + own
+                (_path_parts(source) + own, len(own) if _path_parts(source) else 0)
                 for source in self._report_sources
                 if _is_absolute(source)
             ]
-        return [_lower_drive(path) for path in paths if path and ".." not in path]
+        return [(_lower_drive(path), kept) for path, kept in paths if path and ".." not in path]
 
-    def _container_roots(self) -> list[tuple[str, ...]]:
-        """The project root in the container: the prefix that, once removed, makes the
-        most report entries name real files of the repository (``base``). Several
-        prefixes when they tie; none when no entry names a file of the repository.
+    def _below_roots(
+        self,
+        container_paths: list[tuple[tuple[str, ...], int]],
+        roots: list[tuple[tuple[str, ...], tuple[str, ...]]],
+    ) -> list[tuple[str, ...]] | None:
+        """The repository paths of an entry below the project roots in the container.
+
+        Below a root mounted from a subfolder of the repository (``backend`` at
+        ``/app``), an entry whose path below the root also names a file elsewhere in
+        the repository (at its root, or below another candidate subfolder) is in doubt:
+        ``None``, it is attached to nothing.
+        """
+        paths: list[tuple[str, ...]] = []
+        for path, kept in container_paths:
+            for prefix, directory in roots:
+                if len(path) <= len(prefix) or path[: len(prefix)] != prefix:
+                    continue
+                rest = path[len(prefix) :]
+                if directory and len(rest) < kept:
+                    continue
+                if directory and any(
+                    self._base.joinpath(*other, *rest).is_file()
+                    for other in ({()} | self._subfolders) - {directory}
+                ):
+                    return None
+                paths.append(directory + rest)
+        return paths
+
+    def _container_roots(self) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
+        """The project root in the container, with the directory of the repository
+        mounted there: the prefix that, once removed, makes the most report entries name
+        real files of the repository (``base``). Several prefixes when they tie; none
+        when no entry names a file of the repository.
 
         A prefix is a root only when most of the entries below it name a file of the
         repository: one file at the repository's root (``index.php``) that happens to
         match ``/var/www/index.php`` does not make ``/var/www`` the root when the other
         entries below ``/var/www`` name no file of the repository.
+
+        When no prefix is a root of the repository itself, the project may live in a
+        subfolder (``backend/`` mounted at ``/app``): each subfolder that an entry names
+        through at least its directory and name (``/app/Services/Foo.cs`` and
+        ``backend/Services/Foo.cs``) is tried as the mounted directory, with the same
+        majority rule. A file named by its name only (``/app/Program.cs``) never
+        proposes a subfolder: ``/app/Api/Program.cs`` alone is never attached to
+        ``Worker/Program.cs``.
         """
         if self._roots is None:
             assert self._report_entries is not None
-            exists: dict[tuple[str, ...], bool] = {}
-            votes: dict[tuple[str, ...], int] = {}
+            paths = [self._container_paths(entry) for entry in set(self._report_entries())]
             below: dict[tuple[str, ...], int] = {}
-            for entry in set(self._report_entries()):
-                prefixes: set[tuple[str, ...]] = set()
-                containing: set[tuple[str, ...]] = set()
-                for path in self._container_paths(entry):
-                    for start in range(len(path)):
-                        containing.add(path[:start])
-                        rest = path[start:]
+            for entry_paths in paths:
+                containing = {
+                    path[:start] for path, _ in entry_paths for start in range(len(path))
+                }
+                for prefix in containing:
+                    below[prefix] = below.get(prefix, 0) + 1
+            roots = self._best_roots(paths, below, [()])
+            if not roots:
+                self._subfolders = self._proposed_subfolders(paths)
+                roots = self._best_roots(paths, below, sorted(self._subfolders))
+            self._roots = roots
+        return self._roots
+
+    def _best_roots(
+        self,
+        paths: list[list[tuple[tuple[str, ...], int]]],
+        below: dict[tuple[str, ...], int],
+        directories: list[tuple[str, ...]],
+    ) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
+        """The ``(prefix, directory)`` pairs, for ``directory`` of the repository
+        mounted at ``prefix``, that the most entries vote for, among those that most
+        entries below their prefix vote for."""
+        exists: dict[tuple[str, ...], bool] = {}
+        votes: dict[tuple[tuple[str, ...], tuple[str, ...]], int] = {}
+        for entry_paths in paths:
+            pairs: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
+            for path, kept in entry_paths:
+                for start in range(len(path)):
+                    for directory in directories:
+                        if directory and len(path) - start < kept:
+                            continue
+                        rest = directory + path[start:]
                         if rest not in exists:
                             exists[rest] = self._base.joinpath(*rest).is_file()
                         if exists[rest]:
-                            prefixes.add(path[:start])
-                for prefix in prefixes:
-                    votes[prefix] = votes.get(prefix, 0) + 1
-                for prefix in containing:
-                    below[prefix] = below.get(prefix, 0) + 1
-            accepted = {prefix: count for prefix, count in votes.items() if 2 * count > below[prefix]}
-            best = max(accepted.values(), default=0)
-            self._roots = [prefix for prefix, count in accepted.items() if count == best and best]
-        return self._roots
+                            pairs.add((path[:start], directory))
+            for pair in pairs:
+                votes[pair] = votes.get(pair, 0) + 1
+        accepted = {pair: count for pair, count in votes.items() if 2 * count > below[pair[0]]}
+        best = max(accepted.values(), default=0)
+        return [pair for pair, count in accepted.items() if count == best and best]
+
+    def _proposed_subfolders(
+        self, paths: list[list[tuple[tuple[str, ...], int]]]
+    ) -> set[tuple[str, ...]]:
+        """The subfolders of the repository whose scanned files end with the directory
+        and name of an entry (and every segment it must keep), the rest of the entry's
+        path being the mount point."""
+        proposed: set[tuple[str, ...]] = set()
+        index = self._files_by_name()
+        for entry_paths in paths:
+            for path, kept in entry_paths:
+                for candidate in index.get(path[-1], ()):
+                    if not candidate.is_relative_to(self._base):
+                        continue
+                    relative = candidate.relative_to(self._base).parts
+                    length = _common_suffix_length(relative, path)
+                    if max(2, kept) <= length < min(len(path), len(relative)):
+                        proposed.add(relative[:-length])
+        return proposed
 
     def _claimed(self) -> set[Path]:
         """The scanned files that an entry below the project root is attached to."""
@@ -340,12 +466,7 @@ class ReportFileLocator:
             roots = self._container_roots()
             claimed: set[Path] = set()
             for entry in set(self._report_entries()):
-                paths = [
-                    path[len(root) :]
-                    for path in self._container_paths(entry)
-                    for root in roots
-                    if len(path) > len(root) and path[: len(root)] == root
-                ]
+                paths = self._below_roots(self._container_paths(entry), roots)
                 if paths:
                     found = self._in_repository(paths, paths[0][-1])
                     if found is not None:
