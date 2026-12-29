@@ -131,3 +131,17 @@ def test_source_roots_without_common_path_do_not_crash(tmp_path, monkeypatch) ->
     locator = ReportFileLocator([], [tmp_path / "src", tmp_path / "other"], base=tmp_path)
 
     assert locator.locate("Acme/Pricing.cs") == source.resolve()
+
+
+def test_an_absolute_entry_at_the_root_of_a_report_source_is_located(tmp_path) -> None:
+    """``/app/Program.cs`` of a report whose ``<source>`` is ``/app`` is the checkout's
+    root ``Program.cs``; deeper entries still need their directory."""
+    program = _write(tmp_path / "proj" / "Program.cs").resolve()
+    foo = _write(tmp_path / "proj" / "Services" / "Foo.cs").resolve()
+    _write(tmp_path / "proj" / "Legacy" / "Foo.cs")
+    locator = ReportFileLocator(["/app"], [tmp_path / "proj"])
+
+    assert locator.locate("/app/Program.cs") == program
+    assert locator.locate("/app/Services/Foo.cs") == foo
+    assert locator.locate("/app/Other/Foo.cs") is None
+    assert ReportFileLocator([], [tmp_path / "proj"]).locate("/app/Program.cs") is None

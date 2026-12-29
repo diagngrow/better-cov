@@ -156,8 +156,8 @@ class ReportFileLocator:
     (``<source>/work/src</source>`` + ``Billing/Pricing.php``). A scanned file can only
     describe an entry when its path ends with every segment of the entry's relative
     ``filename`` (``Api/Program.cs`` never describes ``Worker/Program.cs``); an absolute
-    ``filename`` (POSIX, drive letter or UNC) must match its directory and name at least,
-    and a relative one with ``..`` the segments after its last ``..``. Among those files,
+    ``filename`` (POSIX, drive letter or UNC) must match its directory and name at least
+    (only its name when it sits right below a report ``<source>``), and a relative one with ``..`` the segments after its last ``..``. Among those files,
     the one sharing the longest path suffix with ``<source>/<filename>`` (or ``filename``
     alone) wins; ``None`` when no file matches or when two match equally well. ``module``,
     when given, keeps the files of that JaCoCo ``<group>`` (see ``_owner``). When no file
@@ -184,6 +184,17 @@ class ReportFileLocator:
         self._index: dict[str, tuple[Path, ...]] | None = None
         self._modules: dict[Path, bool] = {}
 
+    def _below_source(self, own: tuple[str, ...]) -> tuple[str, ...]:
+        """The segments of an absolute entry below the longest report ``<source>`` it
+        starts with (``/app`` + ``/app/Program.cs`` → ``Program.cs``), or all of them.
+        A file at the root of a container mount only has to match its name."""
+        below = own
+        for source in self._report_sources:
+            prefix = _path_parts(source)
+            if prefix and len(own) - len(prefix) in range(1, len(below)) and own[: len(prefix)] == prefix:
+                below = own[len(prefix) :]
+        return below
+
     def locate(
         self,
         filename: str,
@@ -203,7 +214,9 @@ class ReportFileLocator:
         name = own[-1] if own else ""
         if not name:
             return None
-        required = min(2, len(own)) if _is_absolute(filename) else _known_length(own)
+        required = (
+            min(2, len(self._below_source(own))) if _is_absolute(filename) else _known_length(own)
+        )
         candidates = [
             candidate
             for candidate in sorted(set(self._files_by_name().get(name, ())))
