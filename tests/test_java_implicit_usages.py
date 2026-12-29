@@ -210,3 +210,85 @@ def test_bare_name_does_not_resolve_to_a_class_of_a_named_package(tmp_path) -> N
     scores = _import_scores(tmp_path, [bank, teller])
 
     assert scores["Bank"] == 0
+
+
+def _modules(source: str) -> list[str]:
+    from better_cov.languages.java import JavaLanguageAdapter
+
+    return [reference.module for reference in JavaLanguageAdapter().extract_imports(source, ".java")]
+
+
+def test_class_used_only_through_a_method_reference_counts(tmp_path) -> None:
+    """``list.forEach(Helper::run)``: ``Helper`` of the same package is used, without
+    import and without any other mention."""
+    helper = _class(tmp_path, "com.acme.app", "Helper", "    public static void run(Object o) {}\n")
+    job = _class(
+        tmp_path,
+        "com.acme.app",
+        "Job",
+        "    void all(java.util.List<Object> list) {\n        list.forEach(Helper::run);\n    }\n",
+    )
+
+    scores = _import_scores(tmp_path, [helper, job])
+
+    assert scores["Helper"] > 0
+
+
+def test_method_references_give_their_class() -> None:
+    """A simple class, a qualified class, a nested class; ``this::``, ``super::`` and a
+    variable give none."""
+    modules = _modules(
+        "package com.acme.app;\n"
+        "class Job {\n"
+        "    void all(java.util.List<Object> list) {\n"
+        "        list.forEach(Helper::run);\n"
+        "        list.forEach(com.acme.util.Util::go);\n"
+        "        list.forEach(Outer.Inner::m);\n"
+        "        list.forEach(this::m);\n"
+        "        list.forEach(super::m);\n"
+        "        list.forEach(list::add);\n"
+        "    }\n"
+        "}\n"
+    )
+
+    assert "com.acme.app.Helper" in modules
+    assert "com.acme.util.Util" in modules
+    assert "com.acme.app.Outer" in modules
+    assert not any(module.endswith(("app.list", "app.this", "app.super")) for module in modules)
+
+
+def test_chain_on_a_variable_is_not_a_qualified_class() -> None:
+    """``config.Defaults.load()`` on a field ``config`` (declared after its use) or a
+    parameter names no class ``config.Defaults``; on a package, it does."""
+    modules = _modules(
+        "package com.acme.app;\n"
+        "class Job {\n"
+        "    void run(Settings settings) {\n"
+        "        config.Defaults.load();\n"
+        "        settings.Values.read();\n"
+        "        list.forEach(config.Defaults::load);\n"
+        "        com.acme.core.Rates.rate();\n"
+        "    }\n"
+        "    private Config config;\n"
+        "}\n"
+    )
+
+    assert "config.Defaults" not in modules
+    assert "settings.Values" not in modules
+    assert "com.acme.core.Rates" in modules
+
+
+def test_chain_on_a_variable_does_not_count_for_an_unrelated_file(tmp_path) -> None:
+    """End to end: ``config.Defaults.load()`` on a field does not make an unrelated
+    ``…/config/Defaults.java`` important."""
+    defaults = _class(tmp_path, "com.other.config", "Defaults")
+    job = _class(
+        tmp_path,
+        "com.acme.app",
+        "Job",
+        "    private Object config;\n    void run() {\n        config.Defaults.load();\n    }\n",
+    )
+
+    scores = _import_scores(tmp_path, [defaults, job])
+
+    assert scores["Defaults"] == 0

@@ -171,6 +171,17 @@ def _is_class_name(name: str) -> bool:
     return name[:1].isupper()
 
 
+#: Nodes declaring a variable, a field or a parameter in their ``name`` field.
+_VARIABLE_NODES = frozenset(
+    {
+        "variable_declarator",
+        "formal_parameter",
+        "catch_formal_parameter",
+        "enhanced_for_statement",
+        "resource",
+    }
+)
+
 _USED_NAME_NODES = frozenset(
     {
         *_TYPE_DECLARATIONS,
@@ -179,8 +190,12 @@ _USED_NAME_NODES = frozenset(
         "scoped_type_identifier",
         "method_invocation",
         "field_access",
+        "method_reference",
         "marker_annotation",
         "annotation",
+        *_VARIABLE_NODES,
+        "lambda_expression",
+        "inferred_parameters",
     }
 )
 
@@ -193,10 +208,29 @@ def _used_names_query() -> Query:
 
 def _used_names(root: Node, data: bytes) -> tuple[list[str], list[str], set[str]]:
     """Return the simple class names used, the qualified names written, and the names the
-    file declares itself (its types and type parameters), in source order."""
+    file declares itself (its types and type parameters), in source order.
+
+    In an expression, a name is a variable before being a package (JLS 6.4.2): the chain
+    ``config.Defaults.load()`` on a variable ``config`` of the file names no class. Every
+    variable, field and parameter of the file counts, whatever its scope.
+    """
     simple: list[str] = []
     qualified: list[str] = []
+    # Qualified names read in expressions, with their first segment: kept at the end
+    # unless that segment is a variable (it may be declared after its use: a field).
+    expression_chains: list[tuple[int, str]] = []
+    variables: set[str] = set()
     declared: set[str] = set()
+
+    def chain_usage(chain: list[str]) -> None:
+        first_class = next((i for i, name in enumerate(chain) if _is_class_name(name)), None)
+        if first_class == 0:
+            simple.append(chain[0])  # ``Rates.rate()``, ``Helper::run``: a static access.
+        elif first_class is not None:
+            # ``com.acme.core.Rates.rate()``, ``com.acme.core.Limits.MAX``.
+            expression_chains.append((len(qualified), chain[0]))
+            qualified.append(".".join(chain[: first_class + 1]))
+
     found = QueryCursor(_used_names_query()).captures(root).get("node", [])
     # Sorted by start, then by decreasing end: the pre-order of ``_walk``.
     for node in sorted(found, key=lambda item: (item.start_byte, -item.end_byte)):
@@ -207,6 +241,16 @@ def _used_names(root: Node, data: bytes) -> tuple[list[str], list[str], set[str]
             first = next(iter(node.named_children), None)
             if first is not None:
                 declared.add(_text(first, data))
+        elif node.type in _VARIABLE_NODES:
+            name = node.child_by_field_name("name")
+            if name is not None and name.type == "identifier":
+                variables.add(_text(name, data))
+        elif node.type == "lambda_expression":
+            parameters = node.child_by_field_name("parameters")
+            if parameters is not None and parameters.type == "identifier":
+                variables.add(_text(parameters, data))  # ``q -> q.run()``
+        elif node.type == "inferred_parameters":
+            variables.update(_text(child, data) for child in node.named_children if child.type == "identifier")
         elif node.type == "type_identifier":
             if parent is not None and parent.type in {"scoped_type_identifier", "type_parameter"}:
                 continue
@@ -220,17 +264,18 @@ def _used_names(root: Node, data: bytes) -> tuple[list[str], list[str], set[str]
             else:
                 qualified.append(".".join(segments))
         elif node.type in {"method_invocation", "field_access"}:
-            chain = _name_chain(node.child_by_field_name("object"), data)
-            first_class = next((i for i, name in enumerate(chain) if _is_class_name(name)), None)
-            if first_class == 0:
-                simple.append(chain[0])  # ``Rates.rate()``: a static access.
-            elif first_class is not None:
-                # ``com.acme.core.Rates.rate()``, ``com.acme.core.Limits.MAX``.
-                qualified.append(".".join(chain[: first_class + 1]))
+            chain_usage(_name_chain(node.child_by_field_name("object"), data))
+        elif node.type == "method_reference":
+            # ``Helper::run``, ``com.acme.Util::go``; ``this::m``, ``String[]::new`` give no
+            # chain (an array type is read through its ``type_identifier``).
+            chain_usage(_name_chain(next(iter(node.named_children), None), data))
         elif node.type in {"marker_annotation", "annotation"}:
             name = node.child_by_field_name("name")
             if name is not None and name.type == "identifier":
                 simple.append(_text(name, data))
+    if variables:
+        dropped = {position for position, head in expression_chains if head in variables}
+        qualified = [name for position, name in enumerate(qualified) if position not in dropped]
     return simple, qualified, declared
 
 
