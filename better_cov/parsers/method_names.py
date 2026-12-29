@@ -276,6 +276,12 @@ def csharp_qualified_owner(class_name: str) -> str:
     return ".".join(real) if real else class_name
 
 
+def java_class_name(qualified: str) -> str:
+    """The displayed name of a JVM class: ``com/acme/Outer$Inner`` (JaCoCo) or
+    ``com.acme.Outer$Inner`` (Cobertura) → ``Outer.Inner``."""
+    return qualified.replace(".", "/").rsplit("/", 1)[-1].replace("$", ".")
+
+
 def java_source_method(method: str) -> tuple[str, bool]:
     """Return ``(source method, generated)``: ``lambda$total$0`` → ``("total", True)``.
 

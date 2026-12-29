@@ -15,20 +15,29 @@ from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
-from better_cov.languages.base import FunctionRange, ReportFileLocator, known_analysis
-from better_cov.languages.csharp import MethodSignature, method_signatures
+from better_cov.languages.base import (
+    FunctionRange,
+    LanguageAdapter,
+    MethodSignature,
+    ReportFileLocator,
+    known_analysis,
+)
 from better_cov.languages.python import PythonLanguageAdapter
 from better_cov.languages.registry import detect_language_adapter
 from better_cov.models import CoverageReport, FunctionCoverage
 from better_cov.parsers.jacoco import parse_jacoco_report
 from better_cov.parsers.method_names import (
     CSHARP_CONSTRUCTORS,
+    JAVA_CONSTRUCTORS,
     ReportedMethod,
     csharp_detailed_parameters,
     csharp_parameters,
     csharp_qualified_owner,
     csharp_source_method,
     csharp_state_machine,
+    java_class_name,
+    java_parameters,
+    java_source_method,
     merge_methods,
 )
 from better_cov.parsers.paths import DisplayPaths
@@ -476,8 +485,14 @@ def parse_coverage_report(
     functions: list[FunctionCoverage] = []
     for item in results:
         if isinstance(item, str):
+            jvm = reader.styles[item] == "jvm"
             functions.extend(
-                merge_methods(item, generated[item], qualified=False, constructors=CSHARP_CONSTRUCTORS)
+                merge_methods(
+                    item,
+                    generated[item],
+                    qualified=jvm,
+                    constructors=JAVA_CONSTRUCTORS if jvm else CSHARP_CONSTRUCTORS,
+                )
             )
         else:
             functions.append(item)
@@ -551,6 +566,8 @@ class _ClassReader:
         self.sources: list[str] = []
         self.results: list[FunctionCoverage | str] = []
         self.generated: dict[str, list[ReportedMethod]] = {}
+        #: How the methods of each file of ``generated`` are named (``"coverlet"``, ``"jvm"``).
+        self.styles: dict[str, str] = {}
         self.hits_by_file: dict[str, dict[int, int]] = {}
         self._locator: ReportFileLocator | None = None
         self._signatures: dict[Path, list[MethodSignature]] = {}
@@ -567,13 +584,17 @@ class _ClassReader:
         raw = cls.get("filename", "<unknown>")
         located = _report_file(raw, self.language, self._locator, self._report_roots + [self.xml_dir])
         filename = self.namer.name(located) if located is not None else raw
-        reported = _coverlet_methods(cls, raw, self.language)
-        if reported and located is not None:
-            reported = [self._with_source_parameters(method, located) for method in reported]
+        adapter = detect_language_adapter(raw, self.language)
+        reported = _reported_methods(cls, adapter)
+        if reported and located is not None and adapter is not None:
+            reported = [
+                self._with_source_parameters(method, located, adapter) for method in reported
+            ]
         if reported is not None:
             # Merged per file at the end: generated members live in their own classes.
             if filename not in self.generated:
                 self.generated[filename] = []
+                self.styles[filename] = adapter.report_method_names
                 self.results.append(filename)
             self.generated[filename].extend(reported)
         else:
@@ -585,7 +606,9 @@ class _ClassReader:
             file_hits[number] = max(hits, file_hits.get(number, 0))
 
 
-    def _with_source_parameters(self, method: ReportedMethod, located: Path) -> ReportedMethod:
+    def _with_source_parameters(
+        self, method: ReportedMethod, located: Path, adapter: LanguageAdapter
+    ) -> ReportedMethod:
         """A state machine's method with the parameters of its source method.
 
         ``MoveNext()`` has none: they are read in the source, on the only method of that
@@ -598,7 +621,7 @@ class _ClassReader:
                 source = located.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 source = ""
-            self._signatures[located] = method_signatures(source) if source else []
+            self._signatures[located] = adapter.method_signatures(source) if source else []
         found = [
             signature
             for signature in self._signatures[located]
@@ -613,11 +636,14 @@ class _ClassReader:
         )
 
 
-def _coverlet_methods(cls: ET.Element, filename: str, language: str) -> list[ReportedMethod] | None:
-    """The methods of a coverlet (C#) class with their source methods, ``None`` for the
-    other languages or a class without per-method rates."""
-    adapter = detect_language_adapter(filename, language)
-    if adapter is None or adapter.name != "csharp":
+def _reported_methods(
+    cls: ET.Element, adapter: LanguageAdapter | None
+) -> list[ReportedMethod] | None:
+    """The methods of a class with their source methods, for the languages whose
+    compiler names them (``report_method_names``: coverlet for C#, the JVM for Java);
+    ``None`` for the other languages or a class without per-method rates."""
+    style = adapter.report_method_names if adapter is not None else None
+    if style is None:
         return None
     methods_el = cls.find("methods")
     methods = methods_el.findall("method") if methods_el is not None else []
@@ -630,6 +656,27 @@ def _coverlet_methods(cls: ET.Element, filename: str, language: str) -> list[Rep
     reported: list[ReportedMethod] = []
     for method in methods:
         line_rate, covered, total = _method_coverage(method)
+        common = {
+            "first_line": _method_line(method),
+            "line_rate": line_rate,
+            "covered": covered,
+            "total": total,
+            "line_hits": _line_hits_from_element(method),
+        }
+        if style == "jvm":
+            name, is_generated = java_source_method(method.get("name", "<unknown>"))
+            descriptor = method.get("signature")
+            reported.append(
+                ReportedMethod(
+                    owner=java_class_name(cls.get("name", "<unknown>")),
+                    name=name,
+                    parameters=java_parameters(descriptor),
+                    detailed_parameters=(java_parameters(descriptor, qualified=True),),
+                    generated=is_generated,
+                    **common,
+                )
+            )
+            continue
         owner, name, is_generated = csharp_source_method(
             cls.get("name", ""), method.get("name", "<unknown>")
         )
@@ -640,13 +687,9 @@ def _coverlet_methods(cls: ET.Element, filename: str, language: str) -> list[Rep
                 parameters=csharp_parameters(method.get("signature")),
                 detailed_parameters=csharp_detailed_parameters(method.get("signature")),
                 generated=is_generated,
-                first_line=_method_line(method),
-                line_rate=line_rate,
-                covered=covered,
-                total=total,
-                line_hits=_line_hits_from_element(method),
                 qualified_owner=csharp_qualified_owner(cls.get("name", "")),
                 machine=csharp_state_machine(cls.get("name", "")) if is_generated else "",
+                **common,
             )
         )
     return reported

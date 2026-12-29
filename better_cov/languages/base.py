@@ -15,6 +15,19 @@ _T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
+class MethodSignature:
+    """A method of the source with its parameter types, as written."""
+
+    name: str
+    start: int
+    end: int
+    parameters: tuple[str, ...]
+    """Simple types: ``int``, ``List`` (generic arguments and namespaces dropped)."""
+    written: tuple[str, ...]
+    """Types as written, ``ref`` included: ``ref int``, ``List<string>``."""
+
+
+@dataclass(frozen=True)
 class FunctionRange:
     """One executable function and its inclusive source line range."""
 
@@ -532,6 +545,12 @@ class LanguageAdapter(ABC):
     #: computed for the files of the coverage report, when it is read.
     extracts_in_one_parse: bool = False
 
+    #: How the compiler names the methods listed by a Cobertura report: ``"coverlet"``
+    #: (C#) or ``"jvm"`` (Java). Its generated members (constructors, lambdas, state
+    #: machines) are then named after their source method (see
+    #: ``parsers.method_names``). ``None``: the methods are matched to source ranges.
+    report_method_names: str | None = None
+
     @property
     @abstractmethod
     def name(self) -> str:
@@ -553,6 +572,11 @@ class LanguageAdapter(ABC):
     def extract_exports(self, source: str, suffix: str) -> dict[str, str]:
         """Map exported names to local symbol names."""
         return {}
+
+    def method_signatures(self, source: str) -> list[MethodSignature]:
+        """Methods of ``source`` with their parameter types, for the reports whose
+        generated members do not give them (coverlet's state machines). None by default."""
+        return []
 
     def analysis_snapshot(self, source: str, suffix: str) -> object | None:
         """Return a picklable copy of what this adapter cached about ``source``.

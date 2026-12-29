@@ -25,7 +25,7 @@
 - `better_cov/languages/vue.py`: `<script>`/`<script setup>` extraction for `.vue` files, keeping their line numbers.
 - `better_cov/languages/java.py`, `php.py`, `csharp.py`: Tree-sitter adapters; PHP resolves through Composer PSR-4 rules, C# through an index of type declarations.
 - `better_cov/parsers/jacoco.py`: JaCoCo XML parser, dispatched by `parsers/cobertura.py` when the root element is `<report>`; reads aggregated `<group>` reports.
-- `better_cov/parsers/method_names.py`: compiler-generated members (coverlet, JaCoCo) attached to their source method, overload and constructor names.
+- `better_cov/parsers/method_names.py`: compiler-generated members (coverlet, JaCoCo, Java Cobertura) attached to their source method, overload and constructor names.
 - `better_cov/parsers/paths.py`: names of located report files, relative to the repository.
 - `better_cov/cache.py`: optional on-disk reuse of per-file analyses (`--cache-dir`): imports, function ranges, and exports, so a cached file is not read again.
 - `scripts/generate-real-coverage.sh`: regenerates the real reports of `tests/fixtures/projects/real_*` with Docker.

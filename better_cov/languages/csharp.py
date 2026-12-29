@@ -30,7 +30,12 @@ from typing import cast
 
 from tree_sitter import Language, Node, Parser
 
-from better_cov.languages.base import FunctionRange, ImportReference, LanguageAdapter
+from better_cov.languages.base import (
+    FunctionRange,
+    ImportReference,
+    LanguageAdapter,
+    MethodSignature,
+)
 
 _EXTENSION = ".cs"
 _MODULE_PREFIX = "cs:"
@@ -500,19 +505,6 @@ def _function_ranges(source: str) -> list[FunctionRange]:
     return ranges
 
 
-@dataclass(frozen=True)
-class MethodSignature:
-    """A method of the source with its parameter types, as written."""
-
-    name: str
-    start: int
-    end: int
-    parameters: tuple[str, ...]
-    """Simple types: ``int``, ``List`` (generic arguments and namespaces dropped)."""
-    written: tuple[str, ...]
-    """Types as written, ``ref`` included: ``ref int``, ``List<string>``."""
-
-
 def _simple_type(written: str) -> str:
     """``List<string>`` → ``List``; ``System.Int32`` → ``Int32``; ``int[]`` kept."""
     suffix = ""
@@ -577,6 +569,7 @@ class CSharpLanguageAdapter(LanguageAdapter):
     """C# analysis: ``Class.Method`` ranges and type usages resolved to defining files."""
 
     locates_report_files = True
+    report_method_names = "coverlet"
 
     def __init__(self) -> None:
         self._files: list[Path] | None = None
@@ -596,6 +589,10 @@ class CSharpLanguageAdapter(LanguageAdapter):
     def extract_function_ranges(self, source: str, suffix: str) -> list[FunctionRange]:
         """Extract methods, constructors, operators and accessors as ``Class.Member``."""
         return _function_ranges(source)
+
+    def method_signatures(self, source: str) -> list[MethodSignature]:
+        """The parameter types of the source methods (see ``method_signatures``)."""
+        return method_signatures(source)
 
     def extract_imports(self, source: str, suffix: str) -> list[ImportReference]:
         """Emit one placeholder reference for the types the file uses (see module doc)."""

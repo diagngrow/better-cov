@@ -746,6 +746,8 @@ class _ModuleGraph:
 class JavaLanguageAdapter(LanguageAdapter):
     """Java adapter: class-qualified methods, class imports, source-root-agnostic resolution."""
 
+    report_method_names = "jvm"
+
     def __init__(self) -> None:
         # Suffix index of the last scanned file list, built once per scan and reused by
         # every resolution of that scan: ``(files, file count, index)``.

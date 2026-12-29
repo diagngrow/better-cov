@@ -28,6 +28,7 @@ from better_cov.models import CoverageReport, FunctionCoverage
 from better_cov.parsers.method_names import (
     JAVA_CONSTRUCTORS,
     ReportedMethod,
+    java_class_name,
     java_parameters,
     java_source_method,
     merge_methods,
@@ -48,16 +49,11 @@ def _line_counts(method: ET.Element) -> tuple[int, int]:
     return 0, 0
 
 
-def _class_name(qualified: str) -> str:
-    """Turn ``com/acme/Outer$Inner`` into ``Outer.Inner``."""
-    return qualified.rsplit("/", 1)[-1].replace("$", ".")
-
-
 def _source_name(cls: ET.Element) -> str:
     """Return the name of a class's source file."""
     source = cls.get("sourcefilename")
     if not source:
-        source = _class_name(cls.get("name", "<unknown>")).split(".")[0] + ".java"
+        source = java_class_name(cls.get("name", "<unknown>")).split(".")[0] + ".java"
     return source
 
 
@@ -168,7 +164,7 @@ def _methods(root: ET.Element, namer: _FileNamer) -> list[FunctionCoverage]:
         package_name = package.get("name", "").strip("/")
         for cls in package.findall("class"):
             filename = namer.name(groups, package_name, _source_name(cls))
-            owner = _class_name(cls.get("name", "<unknown>"))
+            owner = java_class_name(cls.get("name", "<unknown>"))
             methods = by_file.setdefault(filename, [])
             for method in cls.findall("method"):
                 covered, total = _line_counts(method)
