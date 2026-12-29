@@ -538,11 +538,19 @@ def method_signatures(source: str) -> list[MethodSignature]:
             written: list[str] = []
             simple: list[str] = []
             parameters_node = node.child_by_field_name("parameters")
-            for parameter in parameters_node.named_children if parameters_node is not None else []:
-                if parameter.type != "parameter":
+            children = parameters_node.children if parameters_node is not None else []
+            for index, parameter in enumerate(children):
+                if parameter.type == "parameter":
+                    type_node = parameter.child_by_field_name("type")
+                    modifiers = [_text(child, data) for child in parameter.children if child.type == "modifier"]
+                elif parameter.type == "params":
+                    # ``params string[] rest``: Tree-sitter writes the type and the name in
+                    # the list itself, after the keyword, not in a ``parameter`` node.
+                    type_node = next((child for child in children[index + 1 :] if child.is_named), None)
+                    modifiers = []  # Coverlet's signature does not write ``params`` either.
+                else:
                     continue
-                type_text = " ".join(_text(parameter.child_by_field_name("type"), data).split())
-                modifiers = [_text(child, data) for child in parameter.children if child.type == "modifier"]
+                type_text = " ".join(_text(type_node, data).split())
                 written.append(" ".join([*modifiers, type_text]))
                 simple.append(_simple_type(type_text))
             result.append(

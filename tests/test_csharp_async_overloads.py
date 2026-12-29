@@ -192,3 +192,47 @@ def test_generic_async_overloads_are_two_functions(tmp_path) -> None:
         "Store.GetAsync(int)": 1.0,
         "Store.GetAsync(string)": 0.0,
     }
+
+
+_PARAMS_SOURCE = """namespace Acme;
+
+public class Store
+{
+    public async Task GetAsync(int a)
+    {
+        await Task.Yield();
+        return;
+    }
+
+    public async Task GetAsync(int a, params string[] rest)
+    {
+        await Task.Yield();
+        return;
+    }
+}
+"""
+
+
+def test_async_overloads_differing_by_a_params_argument_are_named_by_it(tmp_path) -> None:
+    """A ``params`` argument is a parameter of the signature: the two overloads are
+    ``GetAsync(int)`` and ``GetAsync(int, string[])``, not ``GetAsync`` / ``GetAsync#2``."""
+    functions = _parse(tmp_path, _PARAMS_SOURCE)
+
+    assert functions == {
+        "Store.GetAsync(int)": (1.0, 3, 3),
+        "Store.GetAsync(int, string[])": (0.0, 0, 3),
+    }
+
+
+def test_params_argument_is_read_in_the_source_signatures() -> None:
+    """``method_signatures`` keeps the ``params`` argument, with its type as written."""
+    from better_cov.languages.csharp import method_signatures
+
+    signatures = method_signatures(
+        "class A { void M(params List<int>[] items) {} void N(ref int a, params object[] rest) {} }"
+    )
+
+    assert [(s.name, s.parameters, s.written) for s in signatures] == [
+        ("M", ("List[]",), ("List<int>[]",)),
+        ("N", ("int", "object[]"), ("ref int", "object[]")),
+    ]
