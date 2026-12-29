@@ -10,7 +10,7 @@ granularity. A JaCoCo report (root ``<report>``) is read by ``parsers.jacoco``.
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
@@ -447,7 +447,7 @@ def parse_coverage_report(
         streamed.close()
         root = ET.parse(path).getroot()
         return parse_jacoco_report(root, ReportFileLocator([], scanned_roots, base), namer)
-    reader = _ClassReader(language, xml_dir, scanned_roots, namer)
+    reader = _ClassReader(language, xml_dir, scanned_roots, namer, base, lambda: _class_filenames(path))
     try:
         for item in streamed:
             if isinstance(item, str):
@@ -459,7 +459,8 @@ def parse_coverage_report(
         # A ``<sources>`` written after the classes (no known tool does it): read the
         # whole report at once instead, sources first.
         root = ET.parse(path).getroot()
-        reader = _ClassReader(language, xml_dir, scanned_roots, namer)
+        filenames = [cls.get("filename", "") for cls in root.iter("class")]
+        reader = _ClassReader(language, xml_dir, scanned_roots, namer, base, lambda: filenames)
         for source in root.findall(".//sources/source"):
             if source.text and source.text.strip():
                 reader.add_source(source.text.strip())
@@ -483,6 +484,16 @@ def parse_coverage_report(
     return CoverageReport(
         functions, file_lines, frozenset(generated) & frozenset(file_lines), dict(namer.located)
     )
+
+
+def _class_filenames(path: Path) -> Iterator[str]:
+    """The ``filename`` of every class of a Cobertura report, read one at a time."""
+    for _, element in ET.iterparse(path, events=("end",)):
+        if element.tag == "class":
+            yield element.get("filename", "")
+            element.clear()
+        elif element.tag == "package":
+            element.clear()
 
 
 class _SourcesAfterClasses(Exception):
@@ -522,8 +533,18 @@ def _stream_cobertura(path: Path) -> Iterator[ET.Element | str]:
 class _ClassReader:
     """Coverage of the classes of a Cobertura report, read one class at a time."""
 
-    def __init__(self, language: str, xml_dir: Path, scanned_roots: list[Path], namer: DisplayPaths) -> None:
+    def __init__(
+        self,
+        language: str,
+        xml_dir: Path,
+        scanned_roots: list[Path],
+        namer: DisplayPaths,
+        base: Path,
+        entries: Callable[[], Iterable[str]],
+    ) -> None:
         self.language = language
+        self.base = base
+        self.entries = entries
         self.xml_dir = xml_dir
         self.scanned_roots = scanned_roots
         self.namer = namer
@@ -542,7 +563,7 @@ class _ClassReader:
         if self._locator is None:
             self._report_roots = [_report_source_root(source, self.xml_dir) for source in self.sources]
             self._roots = self.scanned_roots + self._report_roots
-            self._locator = ReportFileLocator(self.sources, self.scanned_roots)
+            self._locator = ReportFileLocator(self.sources, self.scanned_roots, self.base, self.entries)
         raw = cls.get("filename", "<unknown>")
         located = _report_file(raw, self.language, self._locator, self._report_roots + [self.xml_dir])
         filename = self.namer.name(located) if located is not None else raw

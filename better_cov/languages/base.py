@@ -167,12 +167,27 @@ class ReportFileLocator:
     module's coverage is never added to another module's file. The roots
     are indexed by file name once, on first use, without descending into ignored
     directories.
+
+    ``report_entries``, when given, lists every entry of the report: the root of the
+    project in the container is then found once, for all entries (see
+    ``_container_roots``), and decides first. An entry whose container path (absolute,
+    or relative to an absolute ``<source>``) lies below that root is attached to the
+    scanned file at the same path relative to the repository (``base``), or to nothing:
+    ``/app/Program.cs`` never describes ``Services/Program.cs``. The rules above are
+    the fallback when no root is found, or for an entry outside it, among the files
+    outside the repository.
     """
 
     def __init__(
-        self, report_sources: list[str], source_roots: list[Path], base: Path | None = None
+        self,
+        report_sources: list[str],
+        source_roots: list[Path],
+        base: Path | None = None,
+        report_entries: Callable[[], Iterable[str]] | None = None,
     ) -> None:
         self._report_sources = list(report_sources)
+        self._report_entries = report_entries
+        self._roots: list[tuple[str, ...]] | None = None
         self._source_roots = list(source_roots)
         self._base = (base if base is not None else Path.cwd()).expanduser().resolve()
         roots = [str(root.expanduser().resolve()) for root in self._source_roots]
@@ -214,6 +229,19 @@ class ReportFileLocator:
         name = own[-1] if own else ""
         if not name:
             return None
+        outside_repository = False
+        if module is None and self._report_entries is not None:
+            container_paths = self._container_paths(filename)
+            roots = self._container_roots() if container_paths else []
+            below = [
+                path[len(root) :]
+                for path in container_paths
+                for root in roots
+                if len(path) > len(root) and path[: len(root)] == root
+            ]
+            if below:
+                return self._in_repository(below, name)
+            outside_repository = bool(roots)
         required = (
             min(2, len(self._below_source(own))) if _is_absolute(filename) else _known_length(own)
         )
@@ -236,6 +264,9 @@ class ReportFileLocator:
                 # ``billing/``) is no directory: the search keeps every file outside
                 # the directories of the report's other groups.
                 candidates = [c for c in candidates if owners[c] is None]
+        if outside_repository:
+            # Below the project root, the entry would have been attached above.
+            candidates = [c for c in candidates if not c.is_relative_to(self._base)]
         best: list[Path] = []
         best_length = 0
         for candidate in candidates:
@@ -245,6 +276,54 @@ class ReportFileLocator:
             elif length == best_length:
                 best.append(candidate)
         return best[0] if len(best) == 1 else None
+
+    def _container_paths(self, filename: str) -> list[tuple[str, ...]]:
+        """The entry's paths in the container: itself when absolute, else below each
+        absolute report ``<source>``. None for a path with ``..``."""
+        own = _path_parts(filename)
+        if _is_absolute(filename):
+            paths = [own]
+        else:
+            paths = [
+                _path_parts(source) + own
+                for source in self._report_sources
+                if _is_absolute(source)
+            ]
+        return [_lower_drive(path) for path in paths if path and ".." not in path]
+
+    def _container_roots(self) -> list[tuple[str, ...]]:
+        """The project root in the container: the prefix that, once removed, makes the
+        most report entries name real files of the repository (``base``). Several
+        prefixes when they tie; none when no entry names a file of the repository."""
+        if self._roots is None:
+            assert self._report_entries is not None
+            exists: dict[tuple[str, ...], bool] = {}
+            votes: dict[tuple[str, ...], int] = {}
+            for entry in set(self._report_entries()):
+                prefixes: set[tuple[str, ...]] = set()
+                for path in self._container_paths(entry):
+                    for start in range(len(path)):
+                        rest = path[start:]
+                        if rest not in exists:
+                            exists[rest] = self._base.joinpath(*rest).is_file()
+                        if exists[rest]:
+                            prefixes.add(path[:start])
+                for prefix in prefixes:
+                    votes[prefix] = votes.get(prefix, 0) + 1
+            best = max(votes.values(), default=0)
+            self._roots = [prefix for prefix, count in votes.items() if count == best and best]
+        return self._roots
+
+    def _in_repository(self, paths: list[tuple[str, ...]], name: str) -> Path | None:
+        """The scanned file at one of ``paths`` relative to the repository, if exactly
+        one: a file of the repository that is not scanned is never replaced by another."""
+        scanned = set(self._files_by_name().get(name, ()))
+        found = {
+            candidate
+            for candidate in (self._base.joinpath(*path).resolve() for path in paths)
+            if candidate in scanned
+        }
+        return found.pop() if len(found) == 1 else None
 
     def _owners(
         self, candidates: list[Path], groups: set[str], entry: tuple[str, ...]
@@ -331,6 +410,14 @@ def locate_report_file(
 
 
 _WINDOWS_ABSOLUTE = re.compile(r"^(?:[A-Za-z]:[\\/]|[\\/]{2})")
+
+
+_DRIVE = re.compile(r"^[A-Za-z]:$")
+
+
+def _lower_drive(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """``C:`` and ``c:`` name the same drive."""
+    return (parts[0].lower(), *parts[1:]) if _DRIVE.match(parts[0]) else parts
 
 
 def _is_absolute(filename: str) -> bool:

@@ -154,7 +154,7 @@ better-cov --coverage-xml coverage/<run-id>/coverage.cobertura.xml --source-dirs
 
 Methods written by the compiler are attached to the method of the source code: the `MoveNext` of an `async` or iterator method (`<ComputeAsync>d__2`), lambdas (`<Run>b__1_0`, async ones included) and local functions (`<Run>g__Priced|4_1`), their lines merged. A method keeps its name when it is unique in its class, and is named after its class (`Worker.Run`) when another class of the same file has a method of that name; overloads are named `Pricing.Round(int)` and `Pricing.Round(int, int)`, constructors after their class (`Batch.Batch`), static constructors `Batch.static`.
 
-For PHP and C#, report paths written inside a container (for example `/work/src/...`) are matched to the files found under `--source-dirs` by their path: a scanned file describes a report entry only when its path ends with every directory and the name of the entry (`Api/Program.cs` is never attached to `Worker/Program.cs`). Those files are named in the JSON relative to the current directory, or to `PROJECT_DIR` when it is given; a file outside it is named relative to the parent of its source directory, and a file outside both keeps its full path.
+For PHP and C#, report paths written inside a container (for example `/work/src/...`) are matched to the files found under `--source-dirs` by their path. The project's root in the container is the prefix that, once removed, makes the most report entries name files of the repository (the current directory, or `PROJECT_DIR`): an entry below it, absolute or relative to an absolute `<source>`, is attached to the scanned file at the same path in the repository, or to nothing (`/app/Program.cs` is never attached to `Services/Program.cs`, even when only `Services` is scanned). When no such root is found, a scanned file describes a report entry only when its path ends with every directory and the name of the entry (`Api/Program.cs` is never attached to `Worker/Program.cs`). Those files are named in the JSON relative to the current directory, or to `PROJECT_DIR` when it is given; a file outside it is named relative to the parent of its source directory, and a file outside both keeps its full path.
 
 ## CLI reference
 
@@ -272,6 +272,7 @@ Peak memory is the peak RSS of the largest process: with `--jobs N`, each of the
 - PHP names written only in docblocks (`@param Money $amount`) do not count; a `composer.json` outside `--source-dirs` and their parents is not read.
 - The coverage of a merged JaCoCo method (a method and its lambdas) adds the methods' line counters; a lambda written on the same line as its enclosing code counts that line twice for that method, never for the file or the raw coverage.
 - Module visibility in multi-module Java builds is an approximation of the build classpath (see above).
+- In a Vue single-file component, a custom block (`<docs>`, `<i18n>`) that does not start its line and holds the text `<template>` hides the `<script>` that follows it.
 
 ## Project structure
 

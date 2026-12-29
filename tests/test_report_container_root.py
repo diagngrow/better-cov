@@ -193,3 +193,49 @@ def test_a_report_with_source_root_keeps_the_importance_of_a_used_file(
     assert {item["file"] for item in data["files"]} == {"Program.cs", "Services/Foo.cs"}
     foo = [item for item in data["functions"] if item["file"] == "Services/Foo.cs"]
     assert foo and foo[0]["importance"] == 1.0
+
+
+def _locator(sources: list[str], roots: list[Path], base: Path, entries: list[str]):
+    from better_cov.languages.base import ReportFileLocator
+
+    return ReportFileLocator(sources, roots, base, lambda: entries)
+
+
+def test_two_roots_that_tie_leave_an_ambiguous_entry_unattached(tmp_path) -> None:
+    """``/app/Services/Program.cs`` alone names ``Services/Program.cs`` below ``/app``
+    and ``Program.cs`` below ``/app/Services``: in doubt, it is attached to nothing."""
+    _project(tmp_path, _PROJECTS["homonymous-programs"])
+    entries = ["/app/Services/Program.cs"]
+
+    assert _locator(["/app"], [tmp_path], tmp_path, entries).locate(entries[0]) is None
+
+
+def test_an_entry_outside_the_project_root_never_takes_a_file_of_the_repository(
+    tmp_path,
+) -> None:
+    """Below ``/app`` lies the repository; ``/opt/lib/Services/Foo.cs`` is outside it:
+    it is not attached to the repository's ``Services/Foo.cs``, but still finds a
+    scanned file outside the repository by its path."""
+    repository = _project(tmp_path / "repo", ("Program.cs", "Services/Foo.cs"))
+    shared = _write(tmp_path / "shared" / "Lib" / "Bar.cs", "").resolve()
+    entries = [
+        "/app/Program.cs",
+        "/app/Services/Foo.cs",
+        "/opt/lib/Services/Foo.cs",
+        "/opt/shared/Lib/Bar.cs",
+    ]
+    locator = _locator([], [repository, tmp_path / "shared"], repository, entries)
+
+    assert locator.locate("/app/Program.cs") == (repository / "Program.cs").resolve()
+    assert locator.locate("/opt/lib/Services/Foo.cs") is None
+    assert locator.locate("/opt/shared/Lib/Bar.cs") == shared
+
+
+def test_drive_letters_of_any_case_vote_for_the_same_root(tmp_path) -> None:
+    """``C:\\agent\\s`` and ``c:/agent/s`` are one root: both entries are attached."""
+    _project(tmp_path, _PROJECTS["homonymous-programs"])
+    entries = ["C:\\agent\\s\\Program.cs", "c:/agent/s/Services/Program.cs"]
+    locator = _locator([], [tmp_path], tmp_path, entries)
+
+    assert locator.locate(entries[0]) == (tmp_path / "Program.cs").resolve()
+    assert locator.locate(entries[1]) == (tmp_path / "Services" / "Program.cs").resolve()
