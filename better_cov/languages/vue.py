@@ -36,10 +36,16 @@ _SCRIPT = re.compile(
 #: HTML comments, interpolations and the other tags are matched too, then ignored: a
 #: commented-out ``<template>`` does not nest, while ``<!--`` written in an attribute
 #: value or in ``{{ ... }}`` is text, not a comment. An unclosed comment runs to the end
-#: of the file (the scan stays linear); an unclosed ``{{`` (text under ``v-pre``) stops
-#: at the next ``</template>``, so that the script blocks after it are still read.
+#: of the file (the scan stays linear). An interpolation runs to its ``}}``, even past a
+#: ``</template>`` written as text (``{{ "</template>" }}``), but never into a root
+#: ``<script>`` or ``<style>`` block (``_ROOT_BLOCK``): an unclosed ``{{`` (text under
+#: ``v-pre``) stops at the next ``</template>``, so that the script blocks after it are
+#: still read, and the ``}}`` of a script's code does not close it.
+_ROOT_BLOCK = r"(?<![^\r\n])<(?:script|style)\b|</template\s*>\s*<(?:script|style)\b"
 _TEMPLATE_TAG = re.compile(
-    r"(?P<skip><!--.*?(?:-->|\Z)|\{\{.*?(?:\}\}|(?=</template\b)|\Z))"
+    r"(?P<skip><!--.*?(?:-->|\Z)"
+    rf"|\{{\{{(?:(?!{_ROOT_BLOCK}).)*?\}}\}}"
+    rf"|\{{\{{.*?(?=</template\b|{_ROOT_BLOCK}|\Z))"
     r"|<(?P<close>/?)template\b(?:[^<>\"'/]|\"[^\"]*\"|'[^']*'|/(?!>))*(?P<self>/?)>"
     r"|(?P<other><[a-z][^\s/<>\"']*(?:[\s/](?:[^<>\"']|\"[^\"]*\"|'[^']*')*)?>)",
     re.DOTALL | re.IGNORECASE,

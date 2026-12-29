@@ -131,3 +131,36 @@ def test_an_unclosed_interpolation_in_a_nested_template_keeps_the_root_open() ->
 
     assert len(scripts) == 1
     assert "real" in scripts[0].source and "fake" not in scripts[0].source
+
+
+def test_a_closing_template_tag_inside_an_interpolation_is_text() -> None:
+    """``{{ "</template>" }}`` is one interpolation: the root template does not close
+    there, so ``'<script>'`` in a later expression stays template text."""
+    source = (
+        "<template><div>{{ \"</template>\" }}<p v-if=\"x\">{{ '<script>' }}</p></div></template>\n"
+        '<script setup lang="ts">\n'
+        "function run(): number { return 1 }\n"
+        "</script>\n"
+    )
+
+    scripts = extract_scripts(source)
+
+    assert [script.lang for script in scripts] == ["ts"]
+    assert "function run(): number { return 1 }" in scripts[0].source
+
+
+def test_an_unclosed_interpolation_is_not_closed_by_the_script_code() -> None:
+    """A lone ``{{`` is not closed by a ``}}`` of the script code after the template: it
+    stops at ``</template>`` and the script is read whole."""
+    source = (
+        "<template><p v-pre>Write {{ to start</p></template>\n"
+        '<script setup lang="ts">\n'
+        "const options = { nested: { a: 1 }}\n"
+        "function run() {}\n"
+        "</script>\n"
+    )
+
+    scripts = extract_scripts(source)
+
+    assert [script.lang for script in scripts] == ["ts"]
+    assert "function run() {}" in scripts[0].source
