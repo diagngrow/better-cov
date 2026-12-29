@@ -211,3 +211,37 @@ def test_an_unclosed_interpolation_does_not_run_past_a_comment_into_a_custom_blo
 
     assert [script.lang for script in scripts] == ["ts"]
     assert "function run() {}" in scripts[0].source
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        "",
+        "<!-- translations -->\n",
+        '<i18n lang="json">\n{ "en": { "hello": "Hi" }}\n</i18n>\n',
+        '<!-- translations -->\n<i18n lang="json">\n{ "en": { "hello": "Hi" }}\n</i18n>\n',
+        "<docs>\nWrite {{ name }} or {{ count }} in the template.\n</docs>\n",
+        "<style>\n.a { color: red }}\n</style>\n",
+        'Translations below.\n<i18n lang="json">\n{ "en": { "hello": "Hi" }}\n</i18n>\n',
+    ],
+    ids=["nothing", "comment", "i18n", "comment-then-i18n", "docs", "style", "text-then-i18n"],
+)
+def test_an_unclosed_interpolation_never_loses_the_root_script(between: str) -> None:
+    """Whatever comes between the root ``</template>`` and the ``<script setup>``, a lone
+    ``{{`` (text under ``v-pre``) does not hide the script nor change its language."""
+    source = (
+        "<template>\n"
+        "  <p v-pre>Write {{ to start</p>\n"
+        "</template>\n"
+        "\n"
+        f"{between}"
+        "\n"
+        '<script setup lang="ts">\n'
+        "function run() {}\n"
+        "</script>\n"
+    )
+
+    scripts = extract_scripts(source)
+
+    assert [script.lang for script in scripts] == ["ts"]
+    assert "function run() {}" in scripts[0].source

@@ -45,12 +45,23 @@ _SCRIPT = re.compile(
 #: after it are still read, and the ``}}`` of a script's or custom block's code does not
 #: close it.
 _ROOT_BLOCK = r"(?<![^\r\n])<(?:script|style)\b|</template\s*>\s*<[a-z!]"
+_COMMENT = r"<!--.*?(?:-->|\Z)"
+_TEMPLATE_OR_OTHER_TAG = (
+    r"|<(?P<close>/?)template\b(?:[^<>\"'/]|\"[^\"]*\"|'[^']*'|/(?!>))*(?P<self>/?)>"
+    r"|(?P<other><[a-z][^\s/<>\"']*(?:[\s/](?:[^<>\"']|\"[^\"]*\"|'[^']*')*)?>)"
+)
 _TEMPLATE_TAG = re.compile(
-    r"(?P<skip><!--.*?(?:-->|\Z)"
+    rf"(?P<skip>{_COMMENT}"
     rf"|\{{\{{(?:(?!{_ROOT_BLOCK}).)*?\}}\}}"
     rf"|\{{\{{.*?(?=</template\b|{_ROOT_BLOCK}|\Z))"
-    r"|<(?P<close>/?)template\b(?:[^<>\"'/]|\"[^\"]*\"|'[^']*'|/(?!>))*(?P<self>/?)>"
-    r"|(?P<other><[a-z][^\s/<>\"']*(?:[\s/](?:[^<>\"']|\"[^\"]*\"|'[^']*')*)?>)",
+    rf"{_TEMPLATE_OR_OTHER_TAG}",
+    re.DOTALL | re.IGNORECASE,
+)
+#: The same scan with interpolations read as plain text, used as a fallback when the root
+#: template never closes with ``_TEMPLATE_TAG``: whatever an unclosed ``{{`` swallowed,
+#: the root ``</template>`` is then found and the script blocks after it are kept.
+_TEMPLATE_TAG_WITHOUT_INTERPOLATIONS = re.compile(
+    rf"(?P<skip>{_COMMENT}){_TEMPLATE_OR_OTHER_TAG}",
     re.DOTALL | re.IGNORECASE,
 )
 #: ``lang`` itself, not an attribute that merely ends with it (``data-lang``).
@@ -109,9 +120,23 @@ def extract_scripts(source: str) -> list[VueScript]:
 
 def _template_end(source: str, start: int) -> int:
     """Return the position after the ``</template>`` closing the template opened before
-    ``start``, or the end of the file when it is never closed."""
+    ``start``, or the end of the file when it is never closed.
+
+    Interpolations are skipped first; if the template then never closes (an unclosed
+    ``{{`` ran past its end), the search is made again with interpolations read as text.
+    """
+    return (
+        _closing_tag_end(_TEMPLATE_TAG, source, start)
+        or _closing_tag_end(_TEMPLATE_TAG_WITHOUT_INTERPOLATIONS, source, start)
+        or len(source)
+    )
+
+
+def _closing_tag_end(scanner: re.Pattern[str], source: str, start: int) -> int | None:
+    """Return the position after the ``</template>`` closing the template opened before
+    ``start``, as found by ``scanner``, or ``None`` when it is never closed."""
     depth = 1
-    for tag in _TEMPLATE_TAG.finditer(source, start):
+    for tag in scanner.finditer(source, start):
         if tag.group("skip") is not None or tag.group("other") is not None:
             continue
         if tag.group("close"):
@@ -120,7 +145,7 @@ def _template_end(source: str, start: int) -> int:
                 return tag.end()
         elif not tag.group("self"):
             depth += 1
-    return len(source)
+    return None
 
 
 def is_vue(suffix: str) -> bool:
