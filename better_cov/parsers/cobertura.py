@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 
 from better_cov.languages.base import FunctionRange, ReportFileLocator, known_analysis
+from better_cov.languages.csharp import MethodSignature, method_signatures
 from better_cov.languages.python import PythonLanguageAdapter
 from better_cov.languages.registry import detect_language_adapter
 from better_cov.models import CoverageReport, FunctionCoverage
@@ -26,6 +28,7 @@ from better_cov.parsers.method_names import (
     csharp_parameters,
     csharp_qualified_owner,
     csharp_source_method,
+    csharp_state_machine,
     merge_methods,
 )
 from better_cov.parsers.paths import DisplayPaths
@@ -270,23 +273,38 @@ def _is_anonymous(name: str) -> bool:
     return not name or name.startswith("(anonymous")
 
 
-def _range_for_method(method: ET.Element, func_ranges: list[FunctionRange]) -> int | None:
+def _narrowest_starting_at(line: int | None, func_ranges: list[FunctionRange], indexes: list[int] | None = None) -> int | None:
+    """Return the narrowest range starting at ``line`` among ``indexes`` (all by default)."""
+    candidates = range(len(func_ranges)) if indexes is None else indexes
+    starting = [index for index in candidates if func_ranges[index].start == line]
+    if not starting:
+        return None
+    return min(starting, key=lambda index: func_ranges[index].end - func_ranges[index].start)
+
+
+def _range_for_method(
+    method: ET.Element,
+    func_ranges: list[FunctionRange],
+    anonymous_fallback: bool = False,
+) -> int | None:
     """Match an Istanbul method with a source function range.
 
     The match is by name (``discount`` or ``Class.discount``) on a range containing the
     method's declaration line, else the narrowest range starting at that line. An
-    anonymous method (``(anonymous_3)``, a callback) only matches an anonymous range:
-    never the named function written on the same line, which may well have run.
+    anonymous method (``(anonymous_3)``, a callback) matches an anonymous range; it
+    never takes the named function Istanbul reports on the same line, which may well
+    have run. With ``anonymous_fallback`` (no named Istanbul method on that line, first
+    anonymous one), it matches the function better-cov names but Istanbul does not:
+    ``export default function () {}``, a class-field arrow ``handler = () => {}``.
     """
     name = method.get("name", "")
     line = _method_line(method)
     if _is_anonymous(name):
-        starting = [
-            index
-            for index, item in enumerate(func_ranges)
-            if item.start == line and _is_anonymous(item.name)
-        ]
-        return min(starting, key=lambda i: func_ranges[i].end - func_ranges[i].start) if starting else None
+        anonymous = [index for index, item in enumerate(func_ranges) if _is_anonymous(item.name)]
+        found = _narrowest_starting_at(line, func_ranges, anonymous)
+        if found is None and anonymous_fallback:
+            found = _narrowest_starting_at(line, func_ranges)
+        return found
     by_name = [
         index
         for index, function_range in enumerate(func_ranges)
@@ -296,10 +314,29 @@ def _range_for_method(method: ET.Element, func_ranges: list[FunctionRange]) -> i
     ]
     if len(by_name) == 1:
         return by_name[0]
-    starting = [index for index, item in enumerate(func_ranges) if item.start == line]
-    if not starting:
-        return None
-    return min(starting, key=lambda index: func_ranges[index].end - func_ranges[index].start)
+    return _narrowest_starting_at(line, func_ranges)
+
+
+def _anonymous_fallbacks(methods: list[ET.Element]) -> set[int]:
+    """Return the positions of anonymous methods allowed to match a named range.
+
+    Only the first anonymous method of a line qualifies, and only when Istanbul reports
+    no named method on that line: Istanbul lists an outer function before the callbacks
+    it contains, so a later anonymous method on the line is one of those callbacks.
+    """
+    named_lines = {
+        _method_line(method) for method in methods if not _is_anonymous(method.get("name", ""))
+    }
+    seen: set[int | None] = set()
+    allowed: set[int] = set()
+    for position, method in enumerate(methods):
+        if not _is_anonymous(method.get("name", "")):
+            continue
+        line = _method_line(method)
+        if line is not None and line not in named_lines and line not in seen:
+            allowed.add(position)
+        seen.add(line)
+    return allowed
 
 
 def _never_called(methods: list[ET.Element], func_ranges: list[FunctionRange]) -> frozenset[int]:
@@ -308,9 +345,10 @@ def _never_called(methods: list[ET.Element], func_ranges: list[FunctionRange]) -
     Vitest marks a function's declaration line as hit even when the function never
     ran; its hits-only ``<method hits="0">`` is the reliable signal.
     """
+    fallbacks = _anonymous_fallbacks(methods)
     indexes = (
-        _range_for_method(method, func_ranges)
-        for method in methods
+        _range_for_method(method, func_ranges, position in fallbacks)
+        for position, method in enumerate(methods)
         if method.get("line-rate") is None and method.get("hits") is not None
         and _safe_int(method.get("hits")) == 0
     )
@@ -494,6 +532,7 @@ class _ClassReader:
         self.generated: dict[str, list[ReportedMethod]] = {}
         self.hits_by_file: dict[str, dict[int, int]] = {}
         self._locator: ReportFileLocator | None = None
+        self._signatures: dict[Path, list[MethodSignature]] = {}
 
     def add_source(self, source: str) -> None:
         self.sources.append(source)
@@ -508,6 +547,8 @@ class _ClassReader:
         located = _report_file(raw, self.language, self._locator, self._report_roots + [self.xml_dir])
         filename = self.namer.name(located) if located is not None else raw
         reported = _coverlet_methods(cls, raw, self.language)
+        if reported and located is not None:
+            reported = [self._with_source_parameters(method, located) for method in reported]
         if reported is not None:
             # Merged per file at the end: generated members live in their own classes.
             if filename not in self.generated:
@@ -521,6 +562,34 @@ class _ClassReader:
         file_hits = self.hits_by_file.setdefault(filename, {})
         for number, hits in _line_hits_from_element(cls).items():
             file_hits[number] = max(hits, file_hits.get(number, 0))
+
+
+    def _with_source_parameters(self, method: ReportedMethod, located: Path) -> ReportedMethod:
+        """A state machine's method with the parameters of its source method.
+
+        ``MoveNext()`` has none: they are read in the source, on the only method of that
+        name whose lines hold the machine's first line.
+        """
+        if not method.machine or method.first_line is None:
+            return method
+        if located not in self._signatures:
+            try:
+                source = located.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                source = ""
+            self._signatures[located] = method_signatures(source) if source else []
+        found = [
+            signature
+            for signature in self._signatures[located]
+            if signature.name == method.name and signature.start <= method.first_line <= signature.end
+        ]
+        if len(found) != 1:
+            return method
+        return replace(
+            method,
+            parameters=found[0].parameters,
+            detailed_parameters=(found[0].written,),
+        )
 
 
 def _coverlet_methods(cls: ET.Element, filename: str, language: str) -> list[ReportedMethod] | None:
@@ -556,6 +625,7 @@ def _coverlet_methods(cls: ET.Element, filename: str, language: str) -> list[Rep
                 total=total,
                 line_hits=_line_hits_from_element(method),
                 qualified_owner=csharp_qualified_owner(cls.get("name", "")),
+                machine=csharp_state_machine(cls.get("name", "")) if is_generated else "",
             )
         )
     return reported

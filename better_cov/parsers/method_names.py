@@ -6,7 +6,9 @@ Compilers write methods that do not exist in the source code: the ``MoveNext`` o
 is attached to the source method it comes from, and their lines are merged. A member
 whose name does not tell its enclosing method (``lambda$null$0`` of javac 8 for a lambda
 nested in a lambda, ``lambda$0`` of ecj) is attached by line to the last source method
-of its class starting before it.
+of its class starting before it. Coverlet lists an ``async`` or iterator method only
+through its state machine: each machine is one function, two overloads never merge
+(their parameters are read in the source, else they are numbered ``GetAsync#2``).
 
 A method keeps its report name when it is unique in its class (``compute`` in C#,
 ``Pricing.compute`` in Java; ``Pricing.compute`` in C# too when another class of the
@@ -32,6 +34,8 @@ _STATIC_INITIALIZERS = {".cctor", "<clinit>"}
 _STATIC_NAME = "static"
 #: ``<Name>`` written by the C# compiler around the source method of a generated member.
 _CS_SOURCE = re.compile(r"<([^<>]+)>")
+#: State machine of an ``async`` or iterator method itself (not of a lambda's).
+_CS_STATE_MACHINE = re.compile(r"^<[^<>]+>d__\d+$")
 _JAVA_LAMBDA = re.compile(r"^lambda\$(?:(?P<method>[^$]+)\$)?\d+$")
 #: Enclosing names that do not name a source method (javac 8 nested lambdas).
 _JAVA_UNKNOWN_ENCLOSING = {None, "null"}
@@ -93,6 +97,9 @@ class ReportedMethod:
     detailed_parameters: tuple[tuple[str, ...], ...] = ()
     """Finer forms of the parameter types, coarse to fine; the last one is the full
     signature (``(List<int>)``, then ``(System.Collections.Generic.List<System.Int32>)``)."""
+    machine: str = ""
+    """State machine class of an ``async`` or iterator method (``<GetAsync>d__1``), which
+    coverlet lists instead of the method: two overloads have two machines."""
 
     @property
     def parameter_forms(self) -> tuple[tuple[str, ...], ...]:
@@ -244,6 +251,13 @@ def csharp_source_method(class_name: str, method: str) -> tuple[str, str, bool]:
     return owner, method, False
 
 
+def csharp_state_machine(class_name: str) -> str:
+    """The state machine segment of a coverlet class (``Acme.P/<GetAsync>d__1`` →
+    ``<GetAsync>d__1``), empty for any other class (a lambda's machine included)."""
+    segments = class_name.replace("+", "/").split("/")
+    return next((segment for segment in reversed(segments) if _CS_STATE_MACHINE.match(segment)), "")
+
+
 def csharp_qualified_owner(class_name: str) -> str:
     """Full name of a coverlet class, generated segments dropped:
     ``Acme.A/Item/<>c`` → ``Acme.A.Item``."""
@@ -333,10 +347,15 @@ def merge_methods(
     """
     sources: dict[tuple[str, str], list[ReportedMethod]] = {}
     by_class: dict[str, list[ReportedMethod]] = {}
+    # One representative per state machine: an ``async`` method coverlet lists only
+    # through its machine, each overload with its own.
+    machines: dict[tuple[str, str], dict[str, ReportedMethod]] = {}
     for method in methods:
         if not method.generated:
             sources.setdefault((method.key, method.name), []).append(method)
             by_class.setdefault(method.key, []).append(method)
+        elif method.machine and method.name:
+            machines.setdefault((method.key, method.name), {}).setdefault(method.machine, method)
 
     members: dict[int, list[ReportedMethod]] = {}
     heads: list[ReportedMethod] = []
@@ -346,12 +365,17 @@ def merge_methods(
             # A member whose name does not tell its source method (``lambda$null$0``)
             # belongs to the last method of its class starting before it. A named one
             # without a source method (an ``async`` method coverlet lists only through
-            # its state machine) stays a function of that name.
-            if method.name:
-                candidates = sources.get((method.key, method.name), [])
+            # its state machine) is a function of that name, one per machine, never
+            # attached to a same-named source method; its lambdas go to the overload
+            # whose machine starts last before them.
+            own_machines = machines.get((method.key, method.name), {})
+            if method.machine and method.name in own_machines:
+                head = own_machines[method.machine]
+            elif method.name:
+                candidates = sources.get((method.key, method.name)) or list(own_machines.values())
+                head = _attach(method, candidates) or method
             else:
-                candidates = by_class.get(method.key, [])
-            head = _attach(method, candidates) or method
+                head = _attach(method, by_class.get(method.key, [])) or method
         if id(head) not in members:
             members[id(head)] = []
             heads.append(head)
@@ -368,8 +392,13 @@ def merge_methods(
         keys_by_owner.setdefault(head.owner, set()).add(head.key)
 
     named: dict[str, list[ReportedMethod]] = {}
+    # Machine heads under each name: two of them are two functions, never merged.
+    machine_heads: dict[str, list[ReportedMethod]] = {}
     for head in heads:
+        own_machines = list(machines.get((head.key, head.name), {}).values())
         overloads = sources.get((head.key, head.name), [])
+        if len(own_machines) > 1 or (own_machines and overloads):
+            overloads = overloads + own_machines
         owner = head.key if len(keys_by_owner[head.owner]) > 1 else head.owner
         if head.name in constructors:
             display, always_qualified = head.owner.rsplit(".", 1)[-1], True
@@ -382,6 +411,12 @@ def merge_methods(
             name = f"{owner}.{display}({', '.join(_overload_parameters(head, overloads))})"
         else:
             name = f"{owner}.{display}" if always_qualified else display
+        if head.machine and any(other.machine != head.machine for other in machine_heads.get(name, [])):
+            # Overloads whose parameters could not be read in the source: numbered in
+            # report order rather than merged.
+            name = f"{name}#{len(machine_heads[name]) + 1}"
+        if head.machine:
+            machine_heads.setdefault(name.split("#", 1)[0], []).append(head)
         named.setdefault(name, []).extend(members[id(head)])
 
     results: list[FunctionCoverage] = []

@@ -500,6 +500,65 @@ def _function_ranges(source: str) -> list[FunctionRange]:
     return ranges
 
 
+@dataclass(frozen=True)
+class MethodSignature:
+    """A method of the source with its parameter types, as written."""
+
+    name: str
+    start: int
+    end: int
+    parameters: tuple[str, ...]
+    """Simple types: ``int``, ``List`` (generic arguments and namespaces dropped)."""
+    written: tuple[str, ...]
+    """Types as written, ``ref`` included: ``ref int``, ``List<string>``."""
+
+
+def _simple_type(written: str) -> str:
+    """``List<string>`` → ``List``; ``System.Int32`` → ``Int32``; ``int[]`` kept."""
+    suffix = ""
+    while written.endswith("[]"):
+        suffix += "[]"
+        written = written[:-2]
+    return written.split("<", 1)[0].rsplit(".", 1)[-1].strip() + suffix
+
+
+def method_signatures(source: str) -> list[MethodSignature]:
+    """Methods of a C# source with their parameter types.
+
+    Coverlet lists an ``async`` or iterator method only through its state machine,
+    whose ``MoveNext()`` carries no parameter: two such overloads are told apart by
+    the parameters written in the source.
+    """
+    data = source.encode("utf-8", "replace")
+    result: list[MethodSignature] = []
+    stack = [_parser().parse(data).root_node]
+    while stack:
+        node = stack.pop()
+        if node.type == "method_declaration" and node.child_by_field_name("body") is not None:
+            written: list[str] = []
+            simple: list[str] = []
+            parameters_node = node.child_by_field_name("parameters")
+            for parameter in parameters_node.named_children if parameters_node is not None else []:
+                if parameter.type != "parameter":
+                    continue
+                type_text = " ".join(_text(parameter.child_by_field_name("type"), data).split())
+                modifiers = [_text(child, data) for child in parameter.children if child.type == "modifier"]
+                written.append(" ".join([*modifiers, type_text]))
+                simple.append(_simple_type(type_text))
+            result.append(
+                MethodSignature(
+                    _text(node.child_by_field_name("name"), data),
+                    node.start_point[0] + 1,
+                    node.end_point[0] + 1,
+                    tuple(simple),
+                    tuple(written),
+                )
+            )
+        if _holds_members(node):
+            stack.extend(reversed(node.named_children))
+    return result
+
+
 def _holds_members(node: Node) -> bool:
     """Tell whether executable members may be nested in a node (never in a body)."""
     kind = node.type

@@ -84,3 +84,94 @@ def test_named_function_never_called_stays_uncovered(tmp_path) -> None:
     functions = _functions(tmp_path)
 
     assert functions["unused"][0] == 0.0
+
+
+_NAMELESS = (
+    "export default function () {\n"
+    "  return 1\n"
+    "}\n"
+    "\n"
+    "export class Box {\n"
+    "  handler = () => {\n"
+    "    return 2\n"
+    "  }\n"
+    "}\n"
+)
+
+
+def _nameless_report(tmp_path: Path, extra_method: str = "") -> Path:
+    """Vitest calls the default export and the class-field arrow ``(anonymous_N)``."""
+    return _write(
+        tmp_path / "coverage" / "cobertura-coverage.xml",
+        f"""<?xml version="1.0" ?>
+<coverage lines-valid="4" lines-covered="2" line-rate="0.5" version="0.1">
+  <sources><source>src</source></sources>
+  <packages>
+    <package name="src" line-rate="0.5">
+      <classes>
+        <class name="a.ts" filename="a.ts" line-rate="0.5">
+          <methods>
+            <method name="(anonymous_0)" hits="0" signature="()V">
+              <lines><line number="1" hits="0"/></lines>
+            </method>
+            <method name="(anonymous_1)" hits="0" signature="()V">
+              <lines><line number="6" hits="0"/></lines>
+            </method>{extra_method}
+          </methods>
+          <lines>
+            <line number="1" hits="1"/>
+            <line number="2" hits="0"/>
+            <line number="6" hits="1"/>
+            <line number="7" hits="0"/>
+          </lines>
+        </class>
+      </classes>
+    </package>
+  </packages>
+</coverage>
+""",
+    )
+
+
+def _nameless_functions(tmp_path: Path, extra_method: str = "") -> dict[str, tuple[float, int, int]]:
+    _write(tmp_path / "src" / "a.ts", _NAMELESS)
+    functions = parse_coverage_xml(
+        _nameless_report(tmp_path, extra_method), source_roots=[tmp_path / "src"], language="typescript"
+    )
+    return {item.function: (item.line_rate, item.lines_covered, item.lines_total) for item in functions}
+
+
+def test_function_istanbul_calls_anonymous_but_never_called_stays_uncovered(tmp_path) -> None:
+    """AC-9 (revue) — the default export and a class-field arrow carry a name in
+    better-cov but are ``(anonymous_N)`` for Istanbul: reported ``hits="0"``, they stay
+    at 0 % even though their declaration line is hit."""
+    functions = _nameless_functions(tmp_path)
+
+    assert functions["default"][0] == 0.0
+    assert functions["Box.handler"][0] == 0.0
+
+
+def test_second_anonymous_method_on_a_line_is_a_callback(tmp_path) -> None:
+    """AC-9 (revue) — Istanbul lists the outer function first: a later anonymous method
+    on the same line is a callback and does not put the outer function at 0 %."""
+    called_outer = _nameless_report(tmp_path).read_text(encoding="utf-8").replace(
+        '<method name="(anonymous_1)" hits="0"', '<method name="(anonymous_1)" hits="4"'
+    )
+    callback = (
+        '\n            <method name="(anonymous_2)" hits="0" signature="()V">'
+        '\n              <lines><line number="6" hits="0"/></lines>'
+        "\n            </method>"
+    )
+    report = called_outer.replace("</methods>", callback.lstrip("\n") + "\n          </methods>")
+    _write(tmp_path / "src" / "a.ts", _NAMELESS)
+    _write(tmp_path / "coverage" / "cobertura-coverage.xml", report)
+    functions = {
+        item.function: item.line_rate
+        for item in parse_coverage_xml(
+            tmp_path / "coverage" / "cobertura-coverage.xml",
+            source_roots=[tmp_path / "src"],
+            language="typescript",
+        )
+    }
+
+    assert functions["Box.handler"] == 0.5
