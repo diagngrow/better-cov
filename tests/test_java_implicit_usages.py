@@ -316,3 +316,38 @@ def test_chain_on_a_pattern_variable_is_not_a_qualified_class() -> None:
     assert "s.Values" not in modules
     assert "a.X" not in modules
     assert "com.acme.core.Rates" in modules
+
+
+def test_chain_on_an_inherited_field_does_not_count_for_an_unrelated_file(tmp_path) -> None:
+    """Review: ``log.Level.info()`` on a field ``log`` inherited from a superclass (not
+    declared in the file) does not make an unrelated ``com/other/log/Level.java``
+    important: no class ``Level`` is declared in a package ``log``."""
+    level = _class(tmp_path, "com.other.log", "Level")
+    job = _class(
+        tmp_path,
+        "com.acme.app",
+        "Job",
+        "    void run() {\n        log.Level.info();\n    }\n",
+    )
+
+    scores = _import_scores(tmp_path, [level, job])
+
+    assert scores["Level"] == 0
+
+
+def test_a_real_fully_qualified_call_still_counts_beside_an_inherited_chain(tmp_path) -> None:
+    """``com.acme.util.Helper.run()`` names the class of package ``com.acme.util``: it
+    counts, while ``log.Level.info()`` on an inherited field does not."""
+    helper = _class(tmp_path, "com.acme.util", "Helper")
+    level = _class(tmp_path, "com.other.log", "Level")
+    job = _class(
+        tmp_path,
+        "com.acme.app",
+        "Job",
+        "    void run() {\n        log.Level.info();\n        com.acme.util.Helper.run();\n    }\n",
+    )
+
+    scores = _import_scores(tmp_path, [helper, level, job])
+
+    assert scores["Helper"] > 0
+    assert scores["Level"] == 0
