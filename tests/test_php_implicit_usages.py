@@ -126,3 +126,38 @@ def test_use_aliases_stay_in_their_namespace_block(source) -> None:
 
     assert "B\\H" in names
     assert names.count("Lib\\Helper") == 1  # the ``use`` line only
+
+
+def test_namespace_relative_names_count() -> None:
+    """``namespace\\Sub\\R`` names a class below the current namespace: in ``new``, a
+    static call, an ``instanceof`` and a parameter type."""
+    source = (
+        "<?php\nnamespace App;\n"
+        "function f(namespace\\Sub\\P $p) {\n"
+        "    new namespace\\Sub\\R();\n"
+        "    namespace\\Sub\\Q::make();\n"
+        "    return $p instanceof namespace\\T;\n"
+        "}\n"
+    )
+    names = [reference.module for reference in PhpLanguageAdapter().extract_imports(source, ".php")]
+
+    assert {"App\\Sub\\P", "App\\Sub\\R", "App\\Sub\\Q", "App\\T"} <= set(names)
+    assert not any("namespace" in name.lower() for name in names)
+
+
+def test_namespace_relative_name_counts_for_its_class(tmp_path) -> None:
+    """End to end: ``new namespace\\Billing\\Money()`` from ``App`` counts for
+    ``App\\Billing\\Money``."""
+    _composer(tmp_path)
+    money = _class(tmp_path, "App\\Billing", "Money")
+    shop = _class(
+        tmp_path,
+        "App",
+        "Shop",
+        "\n    public function price(): object\n    {\n"
+        "        return new namespace\\Billing\\Money();\n    }\n",
+    )
+
+    scores = _import_scores(tmp_path, [money, shop])
+
+    assert scores["Money"] > 0

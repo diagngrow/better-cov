@@ -62,7 +62,8 @@ _SCOPED = {
     "class_constant_access_expression",
     "scoped_property_access_expression",
 }
-_NAMES = {"name", "qualified_name"}
+#: ``relative_name`` is ``namespace\Sub\X``: relative to the current namespace.
+_NAMES = {"name", "qualified_name", "relative_name"}
 
 
 @dataclass(frozen=True)
@@ -183,14 +184,15 @@ def _qualify(written: str, namespace: str, aliases: dict[str, str]) -> str | Non
     """Fully qualified class name of a name written in the code, ``None`` if not a class."""
     if written.startswith("\\"):
         return written.strip("\\") or None
+    if written.lower().startswith("namespace\\"):
+        # ``namespace\Sub\X``: never an alias, always below the current namespace.
+        return _join(namespace, written[len("namespace\\") :]) or None
     head, _, rest = written.partition("\\")
     if not rest and head.lower() in _NOT_CLASSES:
         return None
     imported = aliases.get(head.lower())
     if imported is not None:
         return _join(imported, rest)
-    if written.lower().startswith("namespace\\"):
-        return _join(namespace, written[len("namespace\\") :])
     return _join(namespace, written)
 
 
