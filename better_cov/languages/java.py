@@ -339,7 +339,7 @@ def _file_type_paths(source_file: Path) -> frozenset[str] | None:
 _COMMENTS = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
 #: The ``package`` declaration, after the comments and any annotation.
 _PACKAGE_DECLARATION = re.compile(
-    r"\A\s*(?:@[\w.]+\s*(?:\([^)]*\))?\s*)*package\s+([\w.\s]+?)\s*;"
+    r"\A\s*(?:@[\w.]+(?:\s*\([^)]*\))?\s*)*package\s+([\w.\s]+?)\s*;"
 )
 
 

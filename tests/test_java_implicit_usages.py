@@ -432,3 +432,20 @@ def test_a_fully_qualified_annotation_counts(tmp_path) -> None:
     scores = _import_scores(tmp_path, [audited, job])
 
     assert scores["Audited"] > 0
+
+
+def test_the_package_is_read_after_many_annotations_each_followed_by_a_blank_line(
+    tmp_path,
+) -> None:
+    """Forty annotations, each followed by a blank line, before the package or the
+    first class. The regex reads the whitespace after an annotation one way only: with
+    two ``\\s*`` around the optional arguments it backtracked exponentially, and this
+    file would not have been read in any reasonable time."""
+    from better_cov.languages.java import _file_package
+
+    annotations = "".join(f"@A{n}\n\n" for n in range(40))
+    bare = _write(tmp_path / "A.java", annotations + "class A {}\n")
+    declared = _write(tmp_path / "B.java", annotations + "package com.acme;\nclass B {}\n")
+
+    assert _file_package(bare) == ""
+    assert _file_package(declared) == "com.acme"

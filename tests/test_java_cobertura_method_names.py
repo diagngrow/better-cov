@@ -87,3 +87,61 @@ def test_a_java_cobertura_report_names_its_methods_as_jacoco(tmp_path, monkeypat
     total = next(f for f in report.functions if f.function == "Cart.total")
     # The lambda's line merges into ``total``: one function, never counted twice.
     assert (total.lines_covered, total.lines_total) == (2, 2)
+
+
+def _app_config_class(port_hits: int, anonymous_hits: int) -> str:
+    """One module's ``com.acme.AppConfig`` with its anonymous class, as cover2cover
+    writes it."""
+    return (
+        '<class name="com.acme.AppConfig" filename="com/acme/AppConfig.java" line-rate="0">'
+        f"<methods>{_method('port', '()I', (2, 2), port_hits)}</methods>"
+        f'<lines><line number="2" hits="{port_hits}"/></lines></class>'
+        '<class name="com.acme.AppConfig$1" filename="com/acme/AppConfig.java" line-rate="0">'
+        f"<methods>{_method('run', '()V', (4, 4), anonymous_hits)}</methods>"
+        f'<lines><line number="4" hits="{anonymous_hits}"/></lines></class>'
+    )
+
+
+def test_homonymous_classes_of_two_modules_stay_apart(tmp_path, monkeypatch) -> None:
+    """A Cobertura report converted from a multi-module build lists each module's
+    ``com.acme.AppConfig`` under the same ``filename``: the uncovered copy is kept,
+    never merged into the covered one, in the functions as in the file's lines."""
+    monkeypatch.chdir(tmp_path)
+    report_path = _write(
+        tmp_path / "coverage.xml",
+        "<coverage><sources>"
+        f"<source>{tmp_path / 'a' / 'src'}</source><source>{tmp_path / 'b' / 'src'}</source>"
+        "</sources><packages>"
+        f'<package name="com.acme"><classes>{_app_config_class(1, 1)}</classes></package>'
+        f'<package name="com.acme"><classes>{_app_config_class(0, 0)}</classes></package>'
+        "</packages></coverage>",
+    )
+
+    report = parse_coverage_report(report_path, [tmp_path], language="java")
+
+    found = sorted(
+        (f.file, f.function, f.lines_covered, f.lines_total) for f in report.functions
+    )
+    assert found == [
+        ("com/acme/AppConfig.java", "AppConfig.1.run", 0, 1),
+        ("com/acme/AppConfig.java", "AppConfig.1.run", 1, 1),
+        ("com/acme/AppConfig.java", "AppConfig.port", 0, 1),
+        ("com/acme/AppConfig.java", "AppConfig.port", 1, 1),
+    ]
+    assert report.file_lines["com/acme/AppConfig.java"] == (2, 4)
+
+
+def test_nested_classes_of_one_file_still_merge(tmp_path, monkeypatch) -> None:
+    """Without a repeated class name, the classes of a file are one copy of it."""
+    monkeypatch.chdir(tmp_path)
+    report_path = _write(
+        tmp_path / "coverage.xml",
+        f"<coverage><sources><source>{tmp_path}</source></sources><packages>"
+        f'<package name="com.acme"><classes>{_app_config_class(1, 0)}</classes></package>'
+        "</packages></coverage>",
+    )
+
+    report = parse_coverage_report(report_path, [tmp_path], language="java")
+
+    assert report.file_lines["com/acme/AppConfig.java"] == (1, 2)
+    assert len({f.file for f in report.functions}) == 1

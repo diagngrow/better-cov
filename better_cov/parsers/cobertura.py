@@ -478,18 +478,23 @@ def parse_coverage_report(
             for cls in package.iter("class"):
                 reader.add_class(cls)
     results, generated, hits_by_file = reader.results, reader.generated, reader.hits_by_file
-    file_lines = {
-        filename: (sum(1 for hits in line_hits.values() if hits > 0), len(line_hits))
-        for filename, line_hits in hits_by_file.items()
-        if line_hits
-    }
+    file_lines: dict[str, tuple[int, int]] = {}
+    for entry, line_hits in hits_by_file.items():
+        if not line_hits:
+            continue
+        filename = reader.entry_files.get(entry, entry)
+        covered, total = file_lines.get(filename, (0, 0))
+        file_lines[filename] = (
+            covered + sum(1 for hits in line_hits.values() if hits > 0),
+            total + len(line_hits),
+        )
     functions: list[FunctionCoverage] = []
     for item in results:
         if isinstance(item, str):
             jvm = reader.styles[item] == "jvm"
             functions.extend(
                 merge_methods(
-                    item,
+                    reader.entry_files[item],
                     generated[item],
                     qualified=jvm,
                     constructors=JAVA_CONSTRUCTORS if jvm else CSHARP_CONSTRUCTORS,
@@ -498,7 +503,10 @@ def parse_coverage_report(
         else:
             functions.append(item)
     return CoverageReport(
-        functions, file_lines, frozenset(generated) & frozenset(file_lines), dict(namer.located)
+        functions,
+        file_lines,
+        frozenset(reader.entry_files.values()) & frozenset(file_lines),
+        dict(namer.located),
     )
 
 
@@ -569,6 +577,10 @@ class _ClassReader:
         self.generated: dict[str, list[ReportedMethod]] = {}
         #: How the methods of each file of ``generated`` are named (``"coverlet"``, ``"jvm"``).
         self.styles: dict[str, str] = {}
+        #: The file each key of ``generated`` describes (see ``_entry``).
+        self.entry_files: dict[str, str] = {}
+        #: Per Java file, the class names of each copy of the file read so far.
+        self._java_copies: dict[str, list[set[str]]] = {}
         self.hits_by_file: dict[str, dict[int, int]] = {}
         self._locator: ReportFileLocator | None = None
         self._signatures: dict[Path, list[MethodSignature]] = {}
@@ -591,21 +603,44 @@ class _ClassReader:
             reported = [
                 self._with_source_parameters(method, located, adapter) for method in reported
             ]
+        entry = filename
         if reported is not None:
             # Merged per file at the end: generated members live in their own classes.
-            if filename not in self.generated:
-                self.generated[filename] = []
-                self.styles[filename] = adapter.report_method_names
-                self.results.append(filename)
-            self.generated[filename].extend(reported)
+            entry = self._entry(filename, cls.get("name", ""), adapter.report_method_names)
+            if entry not in self.generated:
+                self.generated[entry] = []
+                self.styles[entry] = adapter.report_method_names
+                self.entry_files[entry] = filename
+                self.results.append(entry)
+            self.generated[entry].extend(reported)
         else:
             self.results.extend(
                 _class_coverage(cls, filename, self.xml_dir, self._roots, self.language, located)
             )
-        file_hits = self.hits_by_file.setdefault(filename, {})
+        # Per copy of a Java file: each copy's lines count apart in the file's lines.
+        file_hits = self.hits_by_file.setdefault(entry, {})
         for number, hits in _line_hits_from_element(cls).items():
             file_hits[number] = max(hits, file_hits.get(number, 0))
 
+    def _entry(self, filename: str, class_name: str, style: str) -> str:
+        """The key of ``generated`` a class's methods are merged under.
+
+        A Java class is never merged with a class of the same name: in a Cobertura
+        report converted from a multi-module build (cover2cover), two modules' copies
+        of ``com.acme.AppConfig`` share the ``filename`` ``com/acme/AppConfig.java``.
+        Each repeat opens a new copy of the file, which the next classes of that file
+        (its nested and anonymous classes) join, until one of their names repeats in it.
+        The first copy is keyed by the filename itself, the others by the filename and
+        their rank, joined by a NUL that no path holds.
+        """
+        if style != "jvm":
+            return filename
+        copies = self._java_copies.setdefault(filename, [set()])
+        if class_name in copies[-1]:
+            copies.append(set())
+        copies[-1].add(class_name)
+        rank = len(copies) - 1
+        return filename if rank == 0 else f"{filename}\0{rank}"
 
     def _with_source_parameters(
         self, method: ReportedMethod, located: Path, adapter: LanguageAdapter
