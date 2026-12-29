@@ -210,7 +210,7 @@ class ReportFileLocator:
             if _common_suffix_length(candidate.parts, own) >= required
         ]
         if module is not None:
-            owners = self._owners(candidates, {module, *other_groups})
+            owners = self._owners(candidates, {module, *other_groups}, own)
             in_module = [c for c in candidates if owners[c] == module]
             if in_module:
                 candidates = in_module
@@ -233,13 +233,16 @@ class ReportFileLocator:
                 best.append(candidate)
         return best[0] if len(best) == 1 else None
 
-    def _owners(self, candidates: list[Path], groups: set[str]) -> dict[Path, str | None]:
+    def _owners(
+        self, candidates: list[Path], groups: set[str], entry: tuple[str, ...]
+    ) -> dict[Path, str | None]:
         """The ``<group>`` each candidate belongs to, ``None`` for none of ``groups``.
 
         A group is a directory of the file's path relative to the repository (``base``)
         when the file is below it, else relative to the common ancestor of the source
-        roots; the outermost such directory wins, since modules hold packages and not the
-        reverse. Directories above the repository never count: a checkout in ``/app`` or
+        roots, and before the report's ``<package>/<file>`` path (``entry``): a package
+        ``com.acme.core`` never names a group ``core``. The outermost such directory
+        wins, since modules hold packages and not the reverse. Directories above the repository never count: a checkout in ``/app`` or
         ``.../<repo>/<repo>`` named like a module says nothing about its files.
 
         Outside the repository, when no candidate has a group directory below that
@@ -247,7 +250,7 @@ class ReportFileLocator:
         directories above it count, nearest first, up to the first module directory (one
         holding a build file): the nearest directory named like a group then decides.
         """
-        below = {candidate: self._below(candidate) for candidate in candidates}
+        below = {candidate: self._below(candidate, entry) for candidate in candidates}
         owners: dict[Path, str | None] = {
             candidate: next((part for part in parts if part in groups), None)
             for candidate, parts in below.items()
@@ -259,12 +262,15 @@ class ReportFileLocator:
                 owners[candidate] = self._owner_above(candidate, groups)
         return owners
 
-    def _below(self, candidate: Path) -> tuple[str, ...]:
+    def _below(self, candidate: Path, entry: tuple[str, ...]) -> tuple[str, ...]:
         """The directories of ``candidate`` below the repository, or below the common
-        ancestor of the source roots for a file outside the repository."""
+        ancestor of the source roots for a file outside the repository, and above the
+        part of its path the report entry (``<package>/<file>``) matches."""
+        matched = max(1, _common_suffix_length(candidate.parts, entry))
         for anchor in (self._base, self._anchor):
             if anchor is not None and candidate.is_relative_to(anchor):
-                return candidate.relative_to(anchor).parts[:-1]
+                parts = candidate.relative_to(anchor).parts
+                return parts[: max(0, len(parts) - matched)]
         return ()
 
     def _owner_above(self, candidate: Path, groups: set[str]) -> str | None:
