@@ -13,6 +13,7 @@ from better_cov.parsers.cobertura import parse_coverage_xml
 from better_cov.parsers.method_names import (
     CSHARP_CONSTRUCTORS,
     ReportedMethod,
+    csharp_state_machine,
     merge_methods,
 )
 
@@ -135,3 +136,59 @@ def test_lambda_of_an_async_overload_counts_in_that_overload() -> None:
     )
 
     assert {item.function: item.lines_total for item in functions} == {"GetAsync": 3, "GetAsync#2": 4}
+
+
+def test_the_state_machine_of_a_generic_method_keeps_its_arity_suffix() -> None:
+    """The compiler suffixes the machine of a generic method with its arity
+    (``<GetAsync>d__1`1``): it is still the machine of that method."""
+    assert csharp_state_machine("Acme.Store/<GetAsync>d__1`1") == "<GetAsync>d__1`1"
+    assert csharp_state_machine("Acme.Store/<GetAsync>d__1") == "<GetAsync>d__1"
+    assert csharp_state_machine("Acme.Store/<>c__DisplayClass1_0`1") == ""
+
+
+_GENERIC_SOURCE = """namespace Acme;
+
+public class Store
+{
+    public async Task<T> GetAsync<T>(int id)
+    {
+        await Task.Yield();
+        return default;
+    }
+
+    public async Task<T> GetAsync<T>(string key)
+    {
+        await Task.Yield();
+        return default;
+    }
+}
+"""
+
+
+def test_generic_async_overloads_are_two_functions(tmp_path) -> None:
+    """Two generic ``async`` overloads stay apart, named by their parameters (AC-10)."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Store.cs").write_text(_GENERIC_SOURCE, encoding="utf-8")
+    classes = _machine(1, 6, 1).replace("d__1", "d__1`1") + _machine(2, 12, 0).replace("d__2", "d__2`1")
+    report = tmp_path / "coverage.cobertura.xml"
+    report.write_text(
+        f"""<?xml version="1.0" encoding="utf-8"?>
+<coverage line-rate="0.5" version="1.9">
+  <sources><source>{tmp_path / "src"}/</source></sources>
+  <packages>
+    <package name="Acme" line-rate="0.5">
+      <classes>{classes}
+      </classes>
+    </package>
+  </packages>
+</coverage>
+""",
+        encoding="utf-8",
+    )
+
+    functions = parse_coverage_xml(report, source_roots=[tmp_path / "src"], language="csharp")
+
+    assert {item.function: item.line_rate for item in functions} == {
+        "Store.GetAsync(int)": 1.0,
+        "Store.GetAsync(string)": 0.0,
+    }

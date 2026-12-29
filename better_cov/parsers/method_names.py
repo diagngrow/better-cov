@@ -34,8 +34,9 @@ _STATIC_INITIALIZERS = {".cctor", "<clinit>"}
 _STATIC_NAME = "static"
 #: ``<Name>`` written by the C# compiler around the source method of a generated member.
 _CS_SOURCE = re.compile(r"<([^<>]+)>")
-#: State machine of an ``async`` or iterator method itself (not of a lambda's).
-_CS_STATE_MACHINE = re.compile(r"^<[^<>]+>d__\d+$")
+#: State machine of an ``async`` or iterator method itself (not of a lambda's); the
+#: compiler adds an arity suffix to the one of a generic method (``<GetAsync>d__1`1``).
+_CS_STATE_MACHINE = re.compile(r"^<[^<>]+>d__\d+(?:`\d+)?$")
 _JAVA_LAMBDA = re.compile(r"^lambda\$(?:(?P<method>[^$]+)\$)?\d+$")
 #: Enclosing names that do not name a source method (javac 8 nested lambdas).
 _JAVA_UNKNOWN_ENCLOSING = {None, "null"}
