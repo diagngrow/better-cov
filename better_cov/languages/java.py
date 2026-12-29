@@ -179,8 +179,13 @@ _VARIABLE_NODES = frozenset(
         "catch_formal_parameter",
         "enhanced_for_statement",
         "resource",
+        "instanceof_expression",  # ``o instanceof Config config``
     }
 )
+
+#: Pattern nodes declaring a variable in their last child: ``case Settings s``,
+#: ``case Pair(Foo a, var b)``.
+_PATTERN_VARIABLE_NODES = frozenset({"type_pattern", "record_pattern_component"})
 
 _USED_NAME_NODES = frozenset(
     {
@@ -194,6 +199,7 @@ _USED_NAME_NODES = frozenset(
         "marker_annotation",
         "annotation",
         *_VARIABLE_NODES,
+        *_PATTERN_VARIABLE_NODES,
         "lambda_expression",
         "inferred_parameters",
     }
@@ -243,6 +249,10 @@ def _used_names(root: Node, data: bytes) -> tuple[list[str], list[str], set[str]
                 declared.add(_text(first, data))
         elif node.type in _VARIABLE_NODES:
             name = node.child_by_field_name("name")
+            if name is not None and name.type == "identifier":
+                variables.add(_text(name, data))
+        elif node.type in _PATTERN_VARIABLE_NODES:
+            name = node.named_children[-1] if node.named_children else None
             if name is not None and name.type == "identifier":
                 variables.add(_text(name, data))
         elif node.type == "lambda_expression":

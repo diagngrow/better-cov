@@ -292,3 +292,27 @@ def test_chain_on_a_variable_does_not_count_for_an_unrelated_file(tmp_path) -> N
     scores = _import_scores(tmp_path, [defaults, job])
 
     assert scores["Defaults"] == 0
+
+
+def test_chain_on_a_pattern_variable_is_not_a_qualified_class() -> None:
+    """Variables declared by ``instanceof`` and ``switch`` patterns (type and record
+    patterns) are variables too: ``config.Defaults``, ``s.Values`` and ``a.X`` name no
+    class."""
+    modules = _modules(
+        "package com.acme.app;\n"
+        "class Job {\n"
+        "    Object run(Object o) {\n"
+        "        if (o instanceof Config config) config.Defaults.load();\n"
+        "        return switch (o) {\n"
+        "            case Settings s -> s.Values.read();\n"
+        "            case Pair(Foo a, var b) -> a.X.y();\n"
+        "            default -> com.acme.core.Rates.rate();\n"
+        "        };\n"
+        "    }\n"
+        "}\n"
+    )
+
+    assert "config.Defaults" not in modules
+    assert "s.Values" not in modules
+    assert "a.X" not in modules
+    assert "com.acme.core.Rates" in modules
