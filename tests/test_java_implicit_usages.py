@@ -351,3 +351,20 @@ def test_a_real_fully_qualified_call_still_counts_beside_an_inherited_chain(tmp_
 
     assert scores["Helper"] > 0
     assert scores["Level"] == 0
+
+
+def test_the_package_of_a_candidate_is_read_past_comments_and_annotations(tmp_path) -> None:
+    """The package check reads the declaration after a license comment, a BOM and a
+    package annotation; a file without one is in the default package."""
+    from better_cov.languages.java import _file_package
+
+    annotated = _write(
+        tmp_path / "A.java",
+        "\ufeff/* License\n * package wrong.one;\n */\n// package wrong.two;\n"
+        '@Deprecated @SuppressWarnings("x")\npackage com . acme.util ;\nclass A {}\n',
+    )
+    bare = _write(tmp_path / "B.java", "class B {}\n")
+
+    assert _file_package(annotated) == "com.acme.util"
+    assert _file_package(bare) == ""
+    assert _file_package(tmp_path / "missing.java") is None

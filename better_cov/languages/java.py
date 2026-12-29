@@ -329,6 +329,28 @@ def _file_type_paths(source_file: Path) -> frozenset[str] | None:
     )
 
 
+#: Comments, removed before reading a file's ``package`` declaration.
+_COMMENTS = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
+#: The ``package`` declaration, after the comments and any annotation.
+_PACKAGE_DECLARATION = re.compile(
+    r"\A\s*(?:@[\w.]+\s*(?:\([^)]*\))?\s*)*package\s+([\w.\s]+?)\s*;"
+)
+
+
+def _file_package(source_file: Path) -> str | None:
+    """The package a file declares (``""``: the default package), ``None`` if unreadable.
+
+    Read with a regular expression rather than a parse: it is looked up for every
+    candidate of a qualified name, so it must stay cheap.
+    """
+    try:
+        source = source_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    found = _PACKAGE_DECLARATION.match(_COMMENTS.sub(" ", source.lstrip("\ufeff")))
+    return "".join(found.group(1).split()) if found else ""
+
+
 def _file_signature(source_file: Path) -> tuple[int, int] | None:
     try:
         status = source_file.stat()
@@ -755,6 +777,8 @@ class JavaLanguageAdapter(LanguageAdapter):
         # Type paths declared by each file inspected for a nested-class import, keyed by
         # ``(mtime, size)`` so that every file is parsed at most once while it is unchanged.
         self._type_paths_cache: dict[Path, tuple[tuple[int, int] | None, frozenset[str] | None]] = {}
+        # Package declared by each candidate of a qualified name, keyed the same way.
+        self._packages_cache: dict[Path, tuple[tuple[int, int] | None, str | None]] = {}
         # Build files parsed for homonymous classes, reused across scans while unchanged, and
         # the module graph of the current scan, rebuilt with the suffix index.
         self._build_files = _BuildFiles()
@@ -768,6 +792,17 @@ class JavaLanguageAdapter(LanguageAdapter):
         paths = _file_type_paths(source_file) if signature is not None else None
         self._type_paths_cache[source_file] = (signature, paths)
         return paths
+
+    def _in_package(self, source_file: Path, package: str) -> bool:
+        """Tell whether a file declares ``package``; an unreadable file is not refuted."""
+        signature = _file_signature(source_file)
+        cached = self._packages_cache.get(source_file)
+        if cached is not None and signature is not None and cached[0] == signature:
+            declared = cached[1]
+        else:
+            declared = _file_package(source_file) if signature is not None else None
+            self._packages_cache[source_file] = (signature, declared)
+        return declared is None or declared == package
 
     def _declares(self, source_file: Path, type_path: str) -> bool:
         """Tell whether a file declares a (nested) type; an unreadable file is not refuted."""
@@ -899,6 +934,12 @@ class JavaLanguageAdapter(LanguageAdapter):
             return tuple(c for c in index.get(module + _JAVA_SUFFIX, ()) if c.parent == importer.parent)
         for length in range(len(parts), 1, -1):
             candidates = index.get("/".join(parts[:length]) + _JAVA_SUFFIX)
+            if candidates:
+                # The path suffix is not enough: javac finds ``a.b.C`` in a file of package
+                # ``a.b`` only. ``log.Level`` (a chain on an inherited field ``log``) is
+                # never ``com/other/log/Level.java``.
+                package = ".".join(parts[: length - 1])
+                candidates = tuple(c for c in candidates if self._in_package(c, package))
             if candidates and length < len(parts):
                 # Fallback on an enclosing class file: it must declare the nested type path.
                 type_path = ".".join(parts[length - 1 :])
