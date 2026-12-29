@@ -1,0 +1,195 @@
+"""Report entries written inside a container are attached to the repository's files
+through the project root in the container.
+
+A report produced in a container names its files below the container's checkout
+(``/app/Program.cs``, or ``<source>/</source>`` + ``app/Program.cs``). The root of the
+project in the container is the prefix that, once removed, makes the most entries
+name real files of the repository: an entry is then attached to the scanned file at
+the same path relative to the repository, and to no other. In doubt, it is attached
+to nothing.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from better_cov.cli import main
+from better_cov.parsers.cobertura import parse_coverage_report
+
+_PROGRAM = """using App.Services;
+namespace App;
+public static class Program
+{
+    public static int Run()
+    {
+        return new Foo().Value();
+    }
+}
+"""
+
+_SERVICES_PROGRAM = """namespace App.Services;
+public static class Program
+{
+    public static int Start()
+    {
+        return 2;
+    }
+}
+"""
+
+_FOO = """namespace App.Services;
+public class Foo
+{
+    public int Value()
+    {
+        return 1;
+    }
+}
+"""
+
+#: Each file's method, its lines and whether the report covers them: the line counts
+#: differ, so that an entry attached to the wrong file shows in its counters.
+_ENTRIES = {
+    "Program.cs": ("Run", (5, 8), False),
+    "Services/Foo.cs": ("Value", (4, 7), True),
+    "Services/Program.cs": ("Start", (4, 6), True),
+}
+
+#: Report forms: the ``<source>`` and how an entry for ``<project path>`` is written.
+_FORMS = {
+    "source-app-slash-relative": ("/app/", lambda path: path),
+    "source-app-absolute": ("/app", lambda path: f"/app/{path}"),
+    "source-root-app-relative": ("/", lambda path: f"app/{path}"),
+}
+
+_PROJECTS = {
+    "single-program": ("Program.cs", "Services/Foo.cs"),
+    "homonymous-programs": ("Program.cs", "Services/Foo.cs", "Services/Program.cs"),
+}
+
+
+def _write(path: Path, content: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def _project(root: Path, files: tuple[str, ...]) -> Path:
+    contents = {
+        "Program.cs": _PROGRAM,
+        "Services/Foo.cs": _FOO,
+        "Services/Program.cs": _SERVICES_PROGRAM,
+    }
+    for name in files:
+        _write(root / name, contents[name])
+    return root
+
+
+def _cobertura_class(filename: str, method: str, lines: tuple[int, int], covered: bool) -> str:
+    hits = 1 if covered else 0
+    line_xml = "".join(
+        f'<line number="{n}" hits="{hits}"/>' for n in range(lines[0], lines[1] + 1)
+    )
+    return (
+        f'<class name="{method}" filename="{filename}" line-rate="{hits}">'
+        f'<methods><method name="{method}" signature="()" line-rate="{hits}">'
+        f"<lines>{line_xml}</lines></method></methods><lines>{line_xml}</lines></class>"
+    )
+
+
+def _report(path: Path, source: str, entry: callable, files: tuple[str, ...]) -> Path:
+    classes = "".join(
+        _cobertura_class(entry(name), *_ENTRIES[name]) for name in files
+    )
+    return _write(
+        path,
+        f"<coverage><sources><source>{source}</source></sources><packages>"
+        f'<package name="p"><classes>{classes}</classes></package>'
+        "</packages></coverage>",
+    )
+
+
+@pytest.mark.parametrize("source_dirs", [".", "Services"])
+@pytest.mark.parametrize("project", list(_PROJECTS))
+@pytest.mark.parametrize("form", list(_FORMS))
+def test_a_container_entry_is_attached_to_its_own_file_or_to_none(
+    tmp_path, monkeypatch, form, project, source_dirs
+) -> None:
+    """Every entry goes to the scanned file at its path below the project root in the
+    container; an entry for a file that is not scanned (``Program.cs`` with
+    ``--source-dirs Services``) is never merged into a homonym."""
+    files = _PROJECTS[project]
+    checkout = _project(tmp_path / "checkout", files)
+    source, entry = _FORMS[form]
+    report = _report(tmp_path / "reports" / "coverage.cobertura.xml", source, entry, files)
+    monkeypatch.chdir(tmp_path)
+
+    result = parse_coverage_report(
+        report, [checkout / source_dirs], language="csharp", base_dir=checkout
+    )
+
+    scanned = [name for name in files if source_dirs == "." or name.startswith("Services/")]
+    located = {
+        name: Path(path).resolve() for name, path in result.file_paths.items()
+    }
+    assert located == {name: (checkout / name).resolve() for name in scanned}
+    for name in scanned:
+        _, (start, end), covered = _ENTRIES[name]
+        total = end - start + 1
+        assert result.file_lines[name] == (total if covered else 0, total)
+
+
+def test_an_absolute_root_entry_is_never_merged_into_a_homonym_of_a_scanned_directory(
+    tmp_path, monkeypatch
+) -> None:
+    """``<source>/app</source>`` with ``/app/Program.cs`` and ``/app/Worker/Program.cs``:
+    with ``--source-dirs Worker`` only, the root entry is attached to nothing, even
+    when it is the report's only entry."""
+    checkout = tmp_path / "checkout"
+    _write(checkout / "Program.cs", _PROGRAM)
+    _write(checkout / "Worker" / "Program.cs", _SERVICES_PROGRAM.replace("Services", "Worker"))
+    root_entry = _cobertura_class("/app/Program.cs", "Run", (5, 8), False)
+    report = _write(
+        tmp_path / "coverage.xml",
+        "<coverage><sources><source>/app</source></sources><packages>"
+        f'<package name="p"><classes>{root_entry}</classes></package></packages></coverage>',
+    )
+    monkeypatch.chdir(tmp_path)
+
+    result = parse_coverage_report(
+        report, [checkout / "Worker"], language="csharp", base_dir=checkout
+    )
+
+    assert result.file_paths == {}
+
+
+def test_a_report_with_source_root_keeps_the_importance_of_a_used_file(
+    tmp_path, monkeypatch
+) -> None:
+    """Regression: ``<source>/</source>`` with ``app/Program.cs`` and
+    ``app/Services/Foo.cs``: both files are found again, and ``Foo.cs``, used by
+    ``Program.cs``, keeps the highest importance."""
+    files = ("Program.cs", "Services/Foo.cs")
+    checkout = _project(tmp_path, files)
+    report = _report(
+        tmp_path / "reports" / "coverage.cobertura.xml", "/", lambda path: f"app/{path}", files
+    )
+    monkeypatch.chdir(checkout)
+
+    code = main(
+        [
+            "--coverage-xml", str(report),
+            "--source-dirs", ".",
+            "--language", "csharp",
+            "--output", "out.json",
+        ]
+    )
+
+    assert code == 0
+    data = json.loads((checkout / "out.json").read_text(encoding="utf-8"))
+    assert {item["file"] for item in data["files"]} == {"Program.cs", "Services/Foo.cs"}
+    foo = [item for item in data["functions"] if item["file"] == "Services/Foo.cs"]
+    assert foo and foo[0]["importance"] == 1.0
