@@ -36,6 +36,8 @@ _STATIC_NAME = "static"
 _CS_SOURCE = re.compile(r"<([^<>]+)>")
 #: State machine of an ``async`` or iterator method itself (not of a lambda's); the
 #: compiler adds an arity suffix to the one of a generic method (``<GetAsync>d__1`1``).
+#: Arity suffix the compiler adds to a generic class name (``Repo`1``).
+_CS_ARITY = re.compile(r"`\d+")
 _CS_STATE_MACHINE = re.compile(r"^<[^<>]+>d__\d+(?:`\d+)?$")
 _JAVA_LAMBDA = re.compile(r"^lambda\$(?:(?P<method>[^$]+)\$)?\d+$")
 #: Enclosing names that do not name a source method (javac 8 nested lambdas).
@@ -232,10 +234,12 @@ def csharp_source_method(class_name: str, method: str) -> tuple[str, str, bool]:
 
     ``Acme.Batch/<RunAsync>d__5`` + ``MoveNext`` → ``("Batch", "RunAsync", True)``. A
     nested class is owned by every enclosing class (``Acme.A/Item`` → ``A.Item``), so that
-    two nested classes of the same name in one file keep their methods apart.
+    two nested classes of the same name in one file keep their methods apart. The arity
+    suffix of a generic class is dropped (``Acme.Repo`1`` → ``Repo``): the key
+    (``csharp_qualified_owner``) keeps it, so ``Repo<T>`` and ``Repo<T, U>`` stay apart.
     """
     segments = class_name.replace("+", "/").split("/")
-    real = [segment for segment in segments if not segment.startswith("<")]
+    real = [_without_arity(segment) for segment in segments if not segment.startswith("<")]
     if real:
         owner = ".".join((real[0].rsplit(".", 1)[-1], *real[1:]))
     else:
@@ -250,6 +254,11 @@ def csharp_source_method(class_name: str, method: str) -> tuple[str, str, bool]:
             if found:
                 return owner, found.group(1), True
     return owner, method, False
+
+
+def _without_arity(name: str) -> str:
+    """``Repo`1`` → ``Repo``; ``Acme.Outer`1.Inner`` keeps no suffix either."""
+    return _CS_ARITY.sub("", name)
 
 
 def csharp_state_machine(class_name: str) -> str:
@@ -280,6 +289,16 @@ def java_source_method(method: str) -> tuple[str, bool]:
     if enclosing in _JAVA_UNKNOWN_ENCLOSING:
         return "", True
     return _JAVA_LAMBDA_OWNERS.get(enclosing, enclosing), True
+
+
+def _displayed_key(key: str, keys: set[str]) -> str:
+    """A class key as displayed: without the arity suffix of C# generic classes
+    (``Acme.A.Repo`1`` → ``Acme.A.Repo``), unless another key of ``keys`` would then read
+    the same (``Repo<T>`` and ``Repo<T, U>`` of one namespace keep their suffix)."""
+    displayed = _without_arity(key)
+    if sum(1 for other in keys if _without_arity(other) == displayed) > 1:
+        return key
+    return displayed
 
 
 def _attach(member: ReportedMethod, sources: list[ReportedMethod]) -> ReportedMethod | None:
@@ -400,7 +419,7 @@ def merge_methods(
         overloads = sources.get((head.key, head.name), [])
         if len(own_machines) > 1 or (own_machines and overloads):
             overloads = overloads + own_machines
-        owner = head.key if len(keys_by_owner[head.owner]) > 1 else head.owner
+        owner = _displayed_key(head.key, keys_by_owner[head.owner]) if len(keys_by_owner[head.owner]) > 1 else head.owner
         if head.name in constructors:
             display, always_qualified = head.owner.rsplit(".", 1)[-1], True
         elif head.name in _STATIC_INITIALIZERS:
