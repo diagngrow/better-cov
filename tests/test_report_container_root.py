@@ -239,3 +239,33 @@ def test_drive_letters_of_any_case_vote_for_the_same_root(tmp_path) -> None:
 
     assert locator.locate(entries[0]) == (tmp_path / "Program.cs").resolve()
     assert locator.locate(entries[1]) == (tmp_path / "Services" / "Program.cs").resolve()
+
+
+def test_a_stray_match_at_the_repository_root_does_not_make_a_root(tmp_path) -> None:
+    """Regression: the app lives in ``backend/`` and is mounted at ``/var/www``; the
+    repository also has an ``index.php`` at its root. ``/var/www`` explains one entry
+    out of three, so it is no root: ``A.php`` and ``B.php`` are still found by their
+    path suffix, and the ambiguous ``index.php`` is attached to nothing."""
+    repository = tmp_path / "repo"
+    for name in ("index.php", "backend/index.php", "backend/src/Billing/A.php", "backend/src/Shop/B.php"):
+        _write(repository / name, "<?php\n")
+    entries = ["/var/www/index.php", "/var/www/src/Billing/A.php", "/var/www/src/Shop/B.php"]
+    locator = _locator([], [repository / "backend"], repository, entries)
+
+    assert locator.locate(entries[1]) == (repository / "backend/src/Billing/A.php").resolve()
+    assert locator.locate(entries[2]) == (repository / "backend/src/Shop/B.php").resolve()
+    assert locator.locate(entries[0]) is None
+
+
+def test_a_subfolder_mounted_on_its_own_keeps_its_unclaimed_files(tmp_path) -> None:
+    """``.:/app`` plus ``./libs/shared:/shared``: ``/shared/B.php`` lies outside the
+    root ``/app`` but describes ``libs/shared/B.php``, which no entry below ``/app``
+    describes."""
+    repository = tmp_path / "repo"
+    for name in ("src/A.php", "src/C.php", "libs/shared/B.php"):
+        _write(repository / name, "<?php\n")
+    entries = ["/app/src/A.php", "/app/src/C.php", "/shared/B.php"]
+    locator = _locator([], [repository], repository, entries)
+
+    assert locator.locate(entries[0]) == (repository / "src/A.php").resolve()
+    assert locator.locate(entries[2]) == (repository / "libs/shared/B.php").resolve()
