@@ -110,3 +110,22 @@ def test_homonymous_files_of_two_outside_roots_keep_their_own_lines_and_importan
     functions = {item["file"]: item for item in data["functions"]}
     assert functions["a/src/P.php"]["indicator_scores"]["import_count"] == 0.0
     assert functions["b/src/P.php"]["indicator_scores"]["import_count"] > 0.0
+
+
+def test_a_repository_file_keeps_its_relative_name_whatever_the_report_order(tmp_path) -> None:
+    """Review: an outside file named first never takes the name of a repository file,
+    which keeps its path relative to the repository (AC-8); only the outside name gets
+    longer, and the names do not depend on the order of the report entries."""
+    repository = tmp_path / "checkout"
+    inside = _write(repository / "src" / "P.php", _php_class("App", "P")).resolve()
+    outside = _write(tmp_path / "ext" / "src" / "P.php", _php_class("Ext", "P")).resolve()
+    roots = [repository / "src", tmp_path / "ext" / "src"]
+
+    outside_first = DisplayPaths(repository, roots)
+    outside_then_inside = (outside_first.name(outside), outside_first.name(inside))
+    inside_first = DisplayPaths(repository, roots)
+    inside_then_outside = (inside_first.name(inside), inside_first.name(outside))
+
+    assert outside_then_inside == ("ext/src/P.php", "src/P.php")
+    assert inside_then_outside == ("src/P.php", "ext/src/P.php")
+    assert outside_first.located == inside_first.located
