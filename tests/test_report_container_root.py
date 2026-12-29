@@ -323,8 +323,11 @@ def test_a_container_entry_of_a_project_in_a_subfolder_is_attached_to_its_file(
 ) -> None:
     """Regression: the project lives in ``backend/`` and is mounted at ``/app``
     (``/var/www`` in PHP). Whatever the report form, ``<source>/</source>`` with
-    ``app/Program.cs`` included, both files are found again in ``backend/``, and the
-    used file keeps the highest importance."""
+    ``app/Services/Foo.cs`` included, the used file is found again in ``backend/`` and
+    keeps the highest importance. The entry file (``Program.cs``, ``index.php``) is
+    found when the ``<source>`` is the mount point; below ``<source>/</source>``,
+    ``app/Program.cs`` names it by its name only below ``/app``, so it is attached to
+    nothing, and never to another file."""
     mount, files = _SUBFOLDER_PROJECTS[language]
     source, entry = _subfolder_forms(mount)[form]
     repository = tmp_path / "repo"
@@ -357,11 +360,24 @@ def test_a_container_entry_of_a_project_in_a_subfolder_is_attached_to_its_file(
 
     assert code == 0
     data = json.loads((repository / "out.json").read_text(encoding="utf-8"))
-    assert {item["file"] for item in data["files"]} == {f"backend/{name}" for name in files}
     entry_file, used_file = (f"backend/{name}" for name in files)
+    named = {item["file"] for item in data["files"]}
+    if form == "source-root-app-relative":
+        # Unattached, the entry keeps its report name: it names no file of the repository.
+        assert used_file in named and entry_file not in named
+        assert not any((repository / name).is_file() for name in named - {used_file})
+    else:
+        assert named == {entry_file, used_file}
     used = [item for item in data["functions"] if item["file"] == used_file]
     assert used and used[0]["importance"] == 1.0
-    assert all(item["file"] in (entry_file, used_file) for item in data["functions"])
+    # The entry file's method is never attributed to another file of the repository.
+    entry_method = files[entry_file.removeprefix("backend/")][1]
+    assert all(
+        item["file"] == entry_file
+        for item in data["functions"]
+        if item["function"].endswith(entry_method)
+        and (repository / item["file"]).is_file()
+    )
 
 
 @pytest.mark.parametrize(
@@ -406,12 +422,13 @@ def test_an_entry_of_one_project_is_never_attached_to_a_homonym_of_another(
         assert locator.locate(entry) is None
 
 
-def test_a_subfolder_root_leaves_an_entry_also_naming_a_file_of_the_repository_root(
+def test_an_entry_named_by_its_name_only_below_the_mount_is_attached_to_nothing(
     tmp_path,
 ) -> None:
     """``backend/`` mounted at ``/app``: ``app/Program.cs`` below ``<source>/</source>``
-    names ``backend/Program.cs`` but also the repository's own ``Program.cs``: in
-    doubt, it is attached to nothing, while ``app/Services/Foo.cs`` is still found."""
+    only names ``Program.cs`` below ``/app``, which ``backend/Program.cs`` and the
+    repository's own ``Program.cs`` both end with: it is attached to nothing, while
+    ``app/Services/Foo.cs`` is still found."""
     _project(tmp_path / "backend", ("Program.cs", "Services/Foo.cs"))
     _write(tmp_path / "Program.cs", _PROGRAM)
     entries = ["app/Program.cs", "app/Services/Foo.cs"]
@@ -419,3 +436,22 @@ def test_a_subfolder_root_leaves_an_entry_also_naming_a_file_of_the_repository_r
 
     assert locator.locate(entries[1]) == (tmp_path / "backend/Services/Foo.cs").resolve()
     assert locator.locate(entries[0]) is None
+
+
+def test_an_entry_file_of_a_subfolder_is_found_beside_a_homonym_at_the_repository_root(
+    tmp_path,
+) -> None:
+    """Regression (found in f3c28b3): the PHP project lives in ``backend/``, mounted at
+    ``/var/www``, and the repository has its own ``index.php`` at its root. With
+    ``--source-dirs backend``, ``/var/www/index.php`` is attached to
+    ``backend/index.php``: the repository's root is not the mount point, since the
+    other entry below ``/var/www`` names no file of the repository."""
+    _, files = _SUBFOLDER_PROJECTS["php"]
+    for name, (content, *_) in files.items():
+        _write(tmp_path / "backend" / name, content)
+    _write(tmp_path / "index.php", "<?php\necho 'root';\n")
+    entries = ["/var/www/index.php", "/var/www/src/Billing/A.php"]
+    locator = _locator(["/var/www"], [tmp_path / "backend"], tmp_path, entries)
+
+    assert locator.locate(entries[0]) == (tmp_path / "backend/index.php").resolve()
+    assert locator.locate(entries[1]) == (tmp_path / "backend/src/Billing/A.php").resolve()
