@@ -116,7 +116,7 @@ def _mixed_project(root: Path) -> Path:
     """A project mixing Python, TypeScript, Vue, Java, PHP and C#; returns its report.
 
     In every language, file ``n`` imports file ``n // 2``, so importance varies. The
-    Cobertura report covers the Python and TypeScript files, half of their lines hit.
+    Cobertura report covers the files of every language, part of their lines hit.
     """
     count = _MIXED_FILES_PER_LANGUAGE
     src = root / "src"
@@ -137,7 +137,11 @@ def _mixed_project(root: Path) -> Path:
         write(f"py/m{n}.py", f"{imports}def f{n}():\n    return {n}\n")
         ts_import = f"import {{ f{parent} }} from './m{parent}'\n\n" if n else ""
         write(f"ts/m{n}.ts", f"{ts_import}export function f{n}(): number {{\n  return {n}\n}}\n")
-        vue_import = f"import {{ f{parent} }} from '../ts/m{parent}'\n" if n else ""
+        vue_import = (
+            f"import {{ f{parent} }} from '../ts/m{parent}'\nimport C{parent} from './C{parent}.vue'\n"
+            if n
+            else ""
+        )
         write(
             f"vue/C{n}.vue",
             f"<template><p>{n}</p></template>\n\n<script setup lang=\"ts\">\n{vue_import}"
@@ -249,8 +253,7 @@ def test_json_bytes_are_identical_whatever_the_jobs_and_the_cache(
         for item in json.loads(reference)["functions"]
         if item["importance"] > 0.1
     }
-    assert important >= {".py", ".ts", ".java", ".php", ".cs"}
-    assert any(item["file"].endswith(".vue") for item in json.loads(reference)["files"])
+    assert important == {".py", ".ts", ".vue", ".java", ".php", ".cs"}
     assert {name: run == reference for name, run in runs.items()} == dict.fromkeys(runs, True)
 
 

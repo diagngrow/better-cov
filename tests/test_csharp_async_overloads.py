@@ -85,6 +85,15 @@ def test_async_overloads_are_two_functions_named_by_their_parameters(tmp_path) -
     }
 
 
+def test_an_overload_taking_a_tuple_is_named_by_the_tuple(tmp_path) -> None:
+    source = _SOURCE.replace("string key", "(int, System.String) key")
+
+    assert _parse(tmp_path, source) == {
+        "Store.GetAsync(int)": (1.0, 3, 3),
+        "Store.GetAsync((int, System.String))": (0.0, 0, 3),
+    }
+
+
 def _member(machine: str, first: int, covered: int) -> ReportedMethod:
     return ReportedMethod(
         owner="Store",
