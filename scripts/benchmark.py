@@ -122,7 +122,9 @@ def find_report(root: Path) -> Path | None:
 
 def measure_once(command: list[str], cwd: Path) -> Measure:
     """Run ``command`` from ``cwd`` in a fresh measuring process and return its measures."""
-    probe = subprocess.run(
+    # Running the operator's own command lines is the purpose of this local script: they come
+    # from its arguments, never from a remote input, and no shell interprets them.
+    probe = subprocess.run(  # NOSONAR
         [sys.executable, str(Path(__file__).resolve()), "--measure", "--", *command],
         capture_output=True,
         text=True,
@@ -130,7 +132,7 @@ def measure_once(command: list[str], cwd: Path) -> Measure:
         cwd=cwd,
     )
     if probe.returncode != 0:
-        raise RuntimeError(f"command failed: {shlex.join(command)}\n{probe.stderr[-2000:]}")
+        raise RuntimeError(f"command failed: {shlex.join(command)}\n{probe.stderr[-2000:]}")  # NOSONAR (message only)
     data = json.loads(probe.stdout.strip().splitlines()[-1])
     return Measure(data["wall"], data["user"], data["system"], data["rss_mb"])
 
@@ -139,7 +141,8 @@ def _measure_child(command: list[str]) -> int:
     import resource
 
     start = time.perf_counter()
-    completed = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)
+    # Same command, passed by measure_once: a list of arguments, without a shell.
+    completed = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False)  # NOSONAR
     wall = time.perf_counter() - start
     usage = resource.getrusage(resource.RUSAGE_CHILDREN)
     # ru_maxrss is in bytes on macOS, in kilobytes on Linux.
