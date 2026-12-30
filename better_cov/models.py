@@ -33,3 +33,6 @@ class CoverageReport:
     file_paths: dict[str, str] = field(default_factory=dict)
     """Complete path of each located file named relative to the repository in the
     export: importance is looked up with it, not with the short name."""
+    unlocated_files: frozenset[str] = field(default_factory=frozenset)
+    """Files searched among the scanned ones without a single match: none, or several
+    that cannot be told apart. They take the importance of no scanned file."""

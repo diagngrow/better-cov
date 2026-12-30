@@ -88,6 +88,8 @@ class _FileNamer:
         self._names: dict[tuple[tuple[str, ...], str], str] = {}
         self._groups_by_path: dict[str, set[tuple[str, ...]]] = {}
         self._group_names: set[str] = set()
+        #: Report names of the files searched among the scanned ones and not found.
+        self.unlocated: set[str] = set()
         if root is not None:
             for groups, package in _packages(root):
                 if not groups or not groups[-1]:
@@ -131,6 +133,8 @@ class _FileNamer:
                 self._names[key] = self._display.name(located)
             else:
                 self._names[key] = "/".join((*(g for g in groups if g), relative))
+                if self._locator is not None:
+                    self.unlocated.add(self._names[key])
         return self._names[key]
 
 
@@ -158,7 +162,8 @@ def parse_jacoco_report(
                 file_lines[namer.name(groups, package_name, name)] = _line_counts(source)
     functions = _methods(root, namer)
     file_paths = dict(display.located) if display is not None else {}
-    return CoverageReport(functions, file_lines, frozenset(file_lines), file_paths)
+    unlocated = frozenset(namer.unlocated - file_paths.keys())
+    return CoverageReport(functions, file_lines, frozenset(file_lines), file_paths, unlocated)
 
 
 def _first_line(method: ET.Element) -> int | None:

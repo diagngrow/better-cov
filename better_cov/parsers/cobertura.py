@@ -507,6 +507,7 @@ def parse_coverage_report(
         file_lines,
         frozenset(reader.entry_files.values()) & frozenset(file_lines),
         dict(namer.located),
+        frozenset(reader.unlocated - namer.located.keys()),
     )
 
 
@@ -579,6 +580,8 @@ class _ClassReader:
         self.styles: dict[str, str] = {}
         #: The file each key of ``generated`` describes (see ``_entry``).
         self.entry_files: dict[str, str] = {}
+        #: Report names of the entries searched among the scanned files and not found.
+        self.unlocated: set[str] = set()
         #: Per Java file, the class names of each copy of the file read so far.
         self._java_copies: dict[str, list[set[str]]] = {}
         self.hits_by_file: dict[str, dict[int, int]] = {}
@@ -598,6 +601,8 @@ class _ClassReader:
         located = _report_file(raw, self.language, self._locator, self._report_roots, self.xml_dir)
         filename = self.namer.name(located) if located is not None else raw
         adapter = detect_language_adapter(raw, self.language)
+        if located is None and adapter is not None and adapter.locates_report_files:
+            self.unlocated.add(raw)
         reported = _reported_methods(cls, adapter)
         if reported and located is not None and adapter is not None:
             reported = [

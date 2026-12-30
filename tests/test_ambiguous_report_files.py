@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+from better_cov.models import CoverageReport
 from better_cov.parsers.cobertura import parse_coverage_report
+from better_cov.scorer import IndicatorConfig, compute_weighted_coverage
 
 
 def _write(path: Path, content: str) -> Path:
@@ -91,3 +95,63 @@ def test_nested_groups_of_the_same_name_keep_their_own_files(tmp_path) -> None:
         "a/shared/src/main/java/p/Pricing.java": (1, 1),
         "b/shared/p/Pricing.java": (0, 4),
     }
+
+
+class _Indicator:
+    name = "fixed"
+
+    def __init__(self, scores: dict[str, float]) -> None:
+        self._scores = scores
+
+    def compute(self, source_dirs):
+        return self._scores
+
+
+def _untested_core(found: CoverageReport, scores: dict[str, float]) -> list[str]:
+    result = compute_weighted_coverage(
+        found.functions,
+        [IndicatorConfig(_Indicator(scores), 1.0)],
+        ["src"],
+        file_lines=found.file_lines,
+        file_paths=found.file_paths,
+        unlocated_files=found.unlocated_files,
+    )
+    assert all(f.indicator_scores == {"fixed": 0.0} for f in result.functions)
+    return [f.file for f in result.files if f.untested_core]
+
+
+@pytest.mark.parametrize("important", ["a", "b"])
+def test_an_ambiguous_entry_takes_the_importance_of_no_file(tmp_path, important) -> None:
+    paths = {name: str(_write(tmp_path / name / "src/Config.php", _PHP)) for name in ("a", "b")}
+    report = _php_report(tmp_path, "a/src", "b/src")
+    report.write_text(report.read_text(encoding="utf-8").replace('hits="1"', 'hits="0"'), "utf-8")
+
+    found = parse_coverage_report(
+        report, source_roots=[tmp_path], language="php", base_dir=tmp_path
+    )
+
+    assert found.unlocated_files == {"Config.php"}
+    assert _untested_core(found, {paths[important]: 1.0}) == []
+
+
+def test_an_ambiguous_jacoco_file_takes_the_importance_of_no_file(tmp_path) -> None:
+    """No group: the entry ``p/Pricing.java`` may describe either module's file."""
+    paths = [
+        str(_write(tmp_path / name / "src/main/java/p/Pricing.java", "package p;\nclass Pricing {}\n"))
+        for name in ("a", "b")
+    ]
+    report = _write(tmp_path / "jacoco.xml", f'<report name="all">{_package(0, 4)}</report>')
+
+    found = parse_coverage_report(report, source_roots=[tmp_path], language="java", base_dir=tmp_path)
+
+    assert found.unlocated_files == {"p/Pricing.java"}
+    assert _untested_core(found, {paths[0]: 1.0}) == []
+
+
+def test_a_located_file_is_not_listed_as_unlocated(tmp_path) -> None:
+    _write(tmp_path / "a/src/Config.php", _PHP)
+    found = parse_coverage_report(
+        _php_report(tmp_path, "a/src"), source_roots=[tmp_path], language="php", base_dir=tmp_path
+    )
+
+    assert found.unlocated_files == frozenset()

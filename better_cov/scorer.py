@@ -114,6 +114,7 @@ def compute_weighted_coverage(
     file_lines: dict[str, tuple[int, int]] | None = None,
     unique_line_files: frozenset[str] | None = None,
     file_paths: dict[str, str] | None = None,
+    unlocated_files: frozenset[str] = frozenset(),
 ) -> WeightedCoverageResult:
     """Computes the weighted coverage score.
 
@@ -134,6 +135,8 @@ def compute_weighted_coverage(
         file_paths: Complete path of report files named relative to the repository:
             their importance is looked up with it, so that a short name never takes
             the score of a longer path it is a suffix of.
+        unlocated_files: Report files that no single scanned file matches: their
+            importance is 0, never that of a file whose path ends like their name.
 
     Returns:
         WeightedCoverageResult with global score and per-function details.
@@ -150,6 +153,8 @@ def compute_weighted_coverage(
     lookup_paths = file_paths or {}
 
     def file_importance(path: str) -> float:
+        if path in unlocated_files:
+            return 0.0
         return _composite_file_score(
             lookup_paths.get(path, path),
             indicator_configs,
@@ -187,11 +192,15 @@ def compute_weighted_coverage(
 
         for ic in indicator_configs:
             scores = indicator_scores_map[ic.indicator.name]
-            score = _lookup_score(
-                lookup_paths.get(fc.file, fc.file),
-                scores,
-                fc.function,
-                index=indicator_score_indexes[ic.indicator.name],
+            score = (
+                0.0
+                if fc.file in unlocated_files
+                else _lookup_score(
+                    lookup_paths.get(fc.file, fc.file),
+                    scores,
+                    fc.function,
+                    index=indicator_score_indexes[ic.indicator.name],
+                )
             )
             raw_scores[ic.indicator.name] = score
             composite_importance += score * ic.weight

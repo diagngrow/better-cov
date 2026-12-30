@@ -264,6 +264,7 @@ def main(argv: list[str] | None = None) -> int:
         file_lines=report.file_lines,
         unique_line_files=report.unique_line_files,
         file_paths=report.file_paths,
+        unlocated_files=report.unlocated_files,
     )
 
     print_report(result, top_n=args.top_n)
