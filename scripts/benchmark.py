@@ -132,7 +132,7 @@ def measure_once(command: list[str], cwd: Path) -> Measure:
         cwd=cwd,
     )
     if probe.returncode != 0:
-        raise RuntimeError(f"command failed: {shlex.join(command)}\n{probe.stderr[-2000:]}")  # NOSONAR (message only)
+        raise RuntimeError(f"command failed: {shlex.join(command)}\n{probe.stderr[-2000:]}")  # NOSONAR
     data = json.loads(probe.stdout.strip().splitlines()[-1])
     return Measure(data["wall"], data["user"], data["system"], data["rss_mb"])
 
