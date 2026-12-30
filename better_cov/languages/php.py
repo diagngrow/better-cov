@@ -152,16 +152,21 @@ def _imported_aliases(declaration: Node, data: bytes) -> list[tuple[str, str]]:
     return names
 
 
+def _first_named(node: Node) -> Node | None:
+    """The first named child that is not a comment (``new /* why */ Money()``)."""
+    return next((child for child in node.named_children if not child.is_extra), None)
+
+
 def _class_name_nodes(node: Node) -> Iterator[Node]:
     """Yield the nodes of ``node`` itself that name a class (not its descendants)."""
     if node.type in _CLASS_LISTS:
         yield from (child for child in node.named_children if child.type in _NAMES)
     elif node.type == "object_creation_expression":
-        first = next(iter(node.named_children), None)
+        first = _first_named(node)
         if first is not None and first.type in _NAMES:
             yield first
     elif node.type in _SCOPED:
-        scope = node.child_by_field_name("scope") or next(iter(node.named_children), None)
+        scope = node.child_by_field_name("scope") or _first_named(node)
         if scope is not None and scope.type in _NAMES:
             yield scope
     elif node.type == "binary_expression":
@@ -175,7 +180,7 @@ def _class_name_nodes(node: Node) -> Iterator[Node]:
         ):
             yield right
     elif node.type == "attribute":
-        first = next(iter(node.named_children), None)
+        first = _first_named(node)
         if first is not None and first.type in _NAMES:
             yield first
 

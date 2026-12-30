@@ -179,6 +179,15 @@ def _mixed_project(root: Path) -> Path:
             f'<line number="{ts_line}" hits="1"/><line number="{ts_line + 1}" hits="{hit}"/>'
             "</lines></class>"
         )
+        namespace = "Top" if n % 2 else "Base"
+        package = "a" if n % 2 else "b"
+        others = (f"vue/C{n}.vue", f"java/com/acme/{package}/J{n}.java", f"php/{namespace}/P{n}.php", f"cs/{namespace}/C{n}.cs")
+        for path in others:
+            classes.append(
+                f'<class name="{path}" filename="src/{path}"><lines>'
+                + "".join(f'<line number="{line}" hits="{hit}"/>' for line in range(1, 14))
+                + "</lines></class>"
+            )
     report = root / "coverage.xml"
     report.write_text(
         "<coverage><packages><package><classes>"
@@ -234,7 +243,14 @@ def test_json_bytes_are_identical_whatever_the_jobs_and_the_cache(
     }
 
     assert b'"generated_at"' not in reference
-    assert json.loads(reference)["files"]
+    # Every language counts in the compared export: some file of each one is imported.
+    important = {
+        Path(item["file"]).suffix
+        for item in json.loads(reference)["functions"]
+        if item["importance"] > 0.1
+    }
+    assert important >= {".py", ".ts", ".java", ".php", ".cs"}
+    assert any(item["file"].endswith(".vue") for item in json.loads(reference)["files"])
     assert {name: run == reference for name, run in runs.items()} == dict.fromkeys(runs, True)
 
 

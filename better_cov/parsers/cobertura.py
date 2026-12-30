@@ -595,7 +595,7 @@ class _ClassReader:
             self._roots = self.scanned_roots + self._report_roots
             self._locator = ReportFileLocator(self.sources, self.scanned_roots, self.base, self.entries)
         raw = cls.get("filename", "<unknown>")
-        located = _report_file(raw, self.language, self._locator, self._report_roots + [self.xml_dir])
+        located = _report_file(raw, self.language, self._locator, self._report_roots, self.xml_dir)
         filename = self.namer.name(located) if located is not None else raw
         adapter = detect_language_adapter(raw, self.language)
         reported = _reported_methods(cls, adapter)
@@ -741,14 +741,16 @@ def _report_file(
     filename: str,
     language: str,
     locator: ReportFileLocator,
-    directories: list[Path],
+    report_roots: list[Path],
+    xml_dir: Path,
 ) -> Path | None:
     """The scanned file a report entry describes, for languages whose tools run in
     containers; ``None`` for the other languages and for unmatched entries.
 
     A path that exists as written, or below a report ``<source>`` or the report's
-    folder, is not a container path: it is used as is. Otherwise the entry is matched
-    by its path among the scanned files (see ``ReportFileLocator``).
+    folder, is not a container path: it is used as is. An entry that names a file below
+    several ``<source>``s is given to none of them. Otherwise the entry is matched by its
+    path among the scanned files (see ``ReportFileLocator``).
     """
     adapter = detect_language_adapter(filename, language)
     if adapter is None or not adapter.locates_report_files:
@@ -758,8 +760,11 @@ def _report_file(
         if written.is_file():
             return written
     else:
-        for directory in directories:
-            candidate = directory / written
-            if candidate.is_file():
-                return candidate.resolve()
+        found = {
+            (root / written).resolve() for root in report_roots if (root / written).is_file()
+        }
+        if found:
+            return found.pop() if len(found) == 1 else None
+        if (xml_dir / written).is_file():
+            return (xml_dir / written).resolve()
     return locator.locate(filename)

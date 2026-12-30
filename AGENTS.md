@@ -108,4 +108,4 @@ For Jest, generate Cobertura with `coverageReporters: ['text', 'cobertura']`. Fo
 
 ## Generated files
 
-Do not commit local environments, caches, build artifacts, generated `coverage.xml`/`coverage/` reports, `.coverage`, `better_cov.json`, or generated Markdown reports. Cobertura files under `tests/fixtures/` are committed test data.
+Do not commit local environments, caches, build artifacts, generated `coverage.xml`/`coverage/` reports, `.coverage`, `better_cov.json`, or generated Markdown reports. Cobertura and JaCoCo files under `tests/fixtures/` are committed test data.

@@ -44,3 +44,32 @@ def test_repeat_below_one_is_refused(capsys) -> None:
             _benchmark().main(["repo", "--variant", "a=better-cov", "--repeat", value])
         assert exit_info.value.code == 2
         assert "must be at least 1" in capsys.readouterr().err
+
+
+def test_a_cold_cache_stays_below_the_cache_folder(tmp_path, monkeypatch, capsys) -> None:
+    """A relative ``--cache-dir`` names one folder for the run and for the cleaning, and
+    a label never leads out of it."""
+    benchmark = _benchmark()
+    source = tmp_path / "repo" / "a.py"
+    source.parent.mkdir()
+    source.write_text("a = 1\n", encoding="utf-8")
+    outside = tmp_path / "cold cache"
+    outside.mkdir()
+    (outside / "kept.txt").write_text("kept", encoding="utf-8")
+    caches: list[Path] = []
+
+    def measure(command, cwd):
+        cache = Path(command[command.index("--cache-dir") + 1])
+        assert not cache.exists()  # Emptied before each cold run.
+        cache.mkdir(parents=True)
+        caches.append(cache)
+        return benchmark.Measure(1.0, 1.0, 1.0, 1.0)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(benchmark, "measure_once", measure)
+    label = str(outside)
+
+    assert benchmark.main(["repo", "--variant", f"{label}=run", "--cache-dir", "cache", "--repeat", "2"]) == 0
+    assert (outside / "kept.txt").exists()
+    assert len(set(caches)) == 1
+    assert caches[0].is_absolute() and caches[0].is_relative_to(tmp_path / "cache")

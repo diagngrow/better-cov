@@ -25,7 +25,7 @@ _DEFAULT_LANG = "js"
 #: the scan linear on unfinished files. An unclosed comment or ``<script>`` runs to the end
 #: of the file, for the same reason. A root ``<template>`` block is skipped whole (see
 #: ``_TEMPLATE_TAG``): its expressions may hold ``'<script>'`` or ``'<!--'`` as text. Any
-#: other block opened at the start of a line (``<docs>``, ``<i18n>``, ``<style>``) is
+#: other block that follows no text on its line (``<docs>``, ``<i18n>``, ``<style>``) is
 #: skipped up to its closing tag (see ``_block_end``): a ``<template>`` written in it is
 #: text, which would otherwise open a template that never closes.
 _SCRIPT = re.compile(
@@ -47,8 +47,10 @@ _SCRIPT = re.compile(
 #: a comment (``<!-- ... -->``): an unclosed ``{{``
 #: (text under ``v-pre``) stops at the next ``</template>``, so that the script blocks
 #: after it are still read, and the ``}}`` of a script's or custom block's code does not
-#: close it.
+#: close it. A string of an interpolation is read whole, on one line
+#: (``{{ "</template><script>" }}``); a quote without its pair is plain text.
 _ROOT_BLOCK = r"(?<![^\r\n])<(?:script|style)\b|</template\s*>\s*<[a-z!]"
+_STRING = r"(?:\"[^\"\r\n]*\"|'[^'\r\n]*')"
 _COMMENT = r"<!--.*?(?:-->|\Z)"
 _TEMPLATE_OR_OTHER_TAG = (
     r"|<(?P<close>/?)template\b(?:[^<>\"'/]|\"[^\"]*\"|'[^']*'|/(?!>))*(?P<self>/?)>"
@@ -56,7 +58,7 @@ _TEMPLATE_OR_OTHER_TAG = (
 )
 _TEMPLATE_TAG = re.compile(
     rf"(?P<skip>{_COMMENT}"
-    rf"|\{{\{{(?:(?!{_ROOT_BLOCK}).)*?\}}\}}"
+    rf"|\{{\{{(?:{_STRING}|(?!{_ROOT_BLOCK}|{_STRING}).)*?\}}\}}"
     rf"|\{{\{{.*?(?=</template\b|{_ROOT_BLOCK}|\Z))"
     rf"{_TEMPLATE_OR_OTHER_TAG}",
     re.DOTALL | re.IGNORECASE,
@@ -68,8 +70,11 @@ _TEMPLATE_TAG_WITHOUT_INTERPOLATIONS = re.compile(
     rf"(?P<skip>{_COMMENT}){_TEMPLATE_OR_OTHER_TAG}",
     re.DOTALL | re.IGNORECASE,
 )
-#: ``lang`` itself, not an attribute that merely ends with it (``data-lang``).
-_LANG = re.compile(r"""(?<![\w-])lang\s*=\s*["']?(?P<lang>[a-z]+)""", re.IGNORECASE)
+#: One attribute of a tag, its quoted value read whole: ``lang`` is then the attribute
+#: itself, neither the end of a name (``data-lang``) nor text in another one's value.
+_ATTRIBUTE = re.compile(
+    r"""(?P<name>[^\s"'=/]+)(?:\s*=\s*(?P<value>"[^"]*"|'[^']*'|[^\s"']+))?"""
+)
 _CLOSING_TAG = re.compile(r"</(?P<name>[a-z][^\s/<>\"']*)\s*>", re.IGNORECASE)
 _NOT_LINE_BREAK = re.compile(r"[^\r\n]")
 
@@ -84,8 +89,14 @@ class VueScript:
 
 def _lang(attrs: str) -> str:
     """Return the script language declared by a ``<script>`` tag's attributes."""
-    match = _LANG.search(attrs)
-    lang = match.group("lang").lower() if match else _DEFAULT_LANG
+    lang = next(
+        (
+            (attribute.group("value") or "").strip("\"'").lower()
+            for attribute in _ATTRIBUTE.finditer(attrs)
+            if attribute.group("name").lower() == "lang"
+        ),
+        _DEFAULT_LANG,
+    )
     return lang if lang in _LANGS else _DEFAULT_LANG
 
 
@@ -124,22 +135,26 @@ def extract_scripts(source: str) -> list[VueScript]:
             continue
         elif tag == "template":
             position = _template_end(source, position)
-        elif _starts_line(source, match.start()):
+        elif _follows_no_text(source, match.start()):
             if closings is None:
                 closings = _closing_tags(source)
             position = _block_end(source, tag, position, closings)
     return [VueScript(_keep_spans(source, spans), lang) for lang, spans in spans_by_lang.items()]
 
 
-def _starts_line(source: str, position: int) -> bool:
-    return position == 0 or source[position - 1] in "\r\n"
+def _follows_no_text(source: str, position: int) -> bool:
+    """Whether a tag starts its line, indented or not, or follows another tag on it
+    (``</template><style>``): a root block does, a tag quoted in a sentence does not."""
+    while position > 0 and source[position - 1] in " \t":
+        position -= 1
+    return position == 0 or source[position - 1] in "\r\n>"
 
 
 def _block_end(
     source: str, tag: str, start: int, closings: dict[str, list[tuple[int, int]]]
 ) -> int:
     """Return the position after the first ``</tag>`` following ``start``, which closes a
-    root block opened at the start of a line (``<docs>``, ``<i18n>``, ``<style>``), so that
+    root block following no text on its line (``<docs>``, ``<i18n>``, ``<style>``), so that
     its text is skipped whole: a ``<template>`` or ``<script>`` written in it is text. A
     block that never closes is not skipped. ``closings`` maps each closing tag name to the
     ``(start, end)`` of its occurrences, read in one pass, so that the scan stays linear."""

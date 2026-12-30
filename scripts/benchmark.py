@@ -32,6 +32,7 @@ import argparse
 import json
 import os
 import shlex
+import shutil
 import statistics
 import subprocess
 import sys
@@ -193,6 +194,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Directory for variants whose label contains 'cache' (emptied before a cold run)",
     )
     args = parser.parse_args(argv)
+    # The variants run from another directory, and a label may hold any character: each
+    # one's cache is named by its rank, below one absolute path.
+    cache_root = args.cache_dir.expanduser().resolve() if args.cache_dir is not None else None
 
     variants = []
     for raw in args.variant:
@@ -213,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
             # better-cov only writes its output below the current directory.
             output = Path("out.json")
             commands = []
-            for label, command in variants:
+            for rank, (label, command) in enumerate(variants):
                 full = [
                     *command,
                     "--coverage-xml", str(report),
@@ -222,20 +226,19 @@ def main(argv: list[str] | None = None) -> int:
                     "--output", str(output),
                     "--top-n", "0",
                 ]
-                if "cache" in label and args.cache_dir is not None:
-                    full += ["--cache-dir", str(args.cache_dir / label.replace(" ", "_"))]
-                commands.append((label, full))
+                cache = cache_root / f"variant-{rank}" if cache_root and "cache" in label else None
+                if cache is not None:
+                    full += ["--cache-dir", str(cache)]
+                commands.append((label, full, cache))
             # Variants alternate within each repetition: a warm-up or a busy moment of
             # the machine does not favour one of them.
-            measures: dict[str, list[Measure]] = {label: [] for label, _ in commands}
+            measures: dict[str, list[Measure]] = {label: [] for label, _, _ in commands}
             for _ in range(args.repeat):
-                for label, full in commands:
-                    if "cold" in label and args.cache_dir is not None:
-                        subprocess.run(
-                            ["rm", "-rf", str(args.cache_dir / label.replace(" ", "_"))], check=False
-                        )
+                for label, full, cache in commands:
+                    if "cold" in label and cache is not None:
+                        shutil.rmtree(cache, ignore_errors=True)
                     measures[label].append(measure_once(full, Path(scratch)))
-            for label, _ in commands:
+            for label, _, _ in commands:
                 runs = measures[label]
                 print(
                     f"| {describe(files)} | {label} "

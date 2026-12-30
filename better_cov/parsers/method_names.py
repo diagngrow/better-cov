@@ -392,13 +392,13 @@ def merge_methods(
             # belongs to the last method of its class starting before it. A named one
             # without a source method (an ``async`` method coverlet lists only through
             # its state machine) is a function of that name, one per machine, never
-            # attached to a same-named source method; its lambdas go to the overload
-            # whose machine starts last before them.
+            # attached to a same-named source method; its lambdas go to the overload,
+            # ordinary or listed through its machine, that starts last before them.
             own_machines = machines.get((method.key, method.name), {})
-            if method.machine and method.name in own_machines:
+            if method.machine and method.machine in own_machines:
                 head = own_machines[method.machine]
             elif method.name:
-                candidates = sources.get((method.key, method.name)) or list(own_machines.values())
+                candidates = [*sources.get((method.key, method.name), []), *own_machines.values()]
                 head = _attach(method, candidates) or method
             else:
                 head = _attach(method, by_class.get(method.key, [])) or method
@@ -417,7 +417,8 @@ def merge_methods(
         owners_by_name.setdefault(head.name, set()).add(head.key)
         keys_by_owner.setdefault(head.owner, set()).add(head.key)
 
-    named: dict[str, list[ReportedMethod]] = {}
+    # Java allows a method named after its class: ``Cart.Cart`` is then two functions.
+    named: dict[tuple[str, bool], list[ReportedMethod]] = {}
     # Machine heads under each name: two of them are two functions, never merged.
     machine_heads: dict[str, list[ReportedMethod]] = {}
     for head in heads:
@@ -443,10 +444,10 @@ def merge_methods(
             name = f"{name}#{len(machine_heads[name]) + 1}"
         if head.machine:
             machine_heads.setdefault(name.split("#", 1)[0], []).append(head)
-        named.setdefault(name, []).extend(members[id(head)])
+        named.setdefault((name, head.name in constructors), []).extend(members[id(head)])
 
     results: list[FunctionCoverage] = []
-    for name, group in named.items():
+    for (name, _), group in named.items():
         line_rate, covered, total = _merged_coverage(group)
         results.append(FunctionCoverage(filename, name, line_rate, covered, total))
     return results

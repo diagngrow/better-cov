@@ -161,3 +161,16 @@ def test_namespace_relative_name_counts_for_its_class(tmp_path) -> None:
     scores = _import_scores(tmp_path, [money, shop])
 
     assert scores["Money"] > 0
+
+
+def test_a_comment_before_the_class_name_does_not_hide_it() -> None:
+    adapter = PhpLanguageAdapter()
+    found = [
+        [reference.module for reference in adapter.extract_imports(source, ".php")]
+        for source in (
+            "<?php\nnamespace App;\n$a = new Money();\n",
+            "<?php\nnamespace App;\n$a = new /* why */ Money();\n",
+        )
+    ]
+
+    assert found[0] == found[1] != []

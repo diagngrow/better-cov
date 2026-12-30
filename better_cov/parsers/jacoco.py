@@ -86,7 +86,7 @@ class _FileNamer:
         self._locator = locator
         self._display = display
         self._names: dict[tuple[tuple[str, ...], str], str] = {}
-        self._groups_by_path: dict[str, set[str]] = {}
+        self._groups_by_path: dict[str, set[tuple[str, ...]]] = {}
         self._group_names: set[str] = set()
         if root is not None:
             for groups, package in _packages(root):
@@ -99,7 +99,7 @@ class _FileNamer:
                 for source in sources:
                     if source:
                         relative = _relative_path(package_name, source)
-                        self._groups_by_path.setdefault(relative, set()).add(groups[-1])
+                        self._groups_by_path.setdefault(relative, set()).add(groups)
 
     def name(self, groups: tuple[str, ...], package_name: str, source: str) -> str:
         relative = _relative_path(package_name, source)
@@ -108,13 +108,25 @@ class _FileNamer:
             located = None
             if self._locator is not None:
                 module = groups[-1] if groups and groups[-1] else None
-                holders = self._groups_by_path.get(relative, set())
+                paths = self._groups_by_path.get(relative, set())
+                holders = {path[-1] for path in paths}
                 located = self._locator.locate(
                     relative,
                     module=module,
                     other_groups=self._group_names - {module} if module else (),
                     shared=bool(holders - {module}) if module else False,
                 )
+                # ``a/shared`` and ``b/shared`` have one name: the file found must lie
+                # below the directories of the whole group path.
+                homonyms = module is not None and any(
+                    path != groups and path[-1] == module for path in paths
+                )
+                if (
+                    homonyms
+                    and located is not None
+                    and not self._locator.is_below_groups(located, groups, relative)
+                ):
+                    located = None
             if located is not None and self._display is not None:
                 self._names[key] = self._display.name(located)
             else:

@@ -71,7 +71,8 @@ _Signature = tuple[int, int]
 _KNOWN_ANALYSES: dict[tuple[Path, str, str], tuple[_Signature, FileAnalysis]] = {}
 
 
-def _file_signature(path: Path) -> _Signature | None:
+def file_signature(path: Path) -> _Signature | None:
+    """The ``(mtime, size)`` of a file, ``None`` when it cannot be read."""
     try:
         status = path.stat()
     except OSError:
@@ -84,9 +85,13 @@ def forget_analyses() -> None:
     _KNOWN_ANALYSES.clear()
 
 
-def remember_analysis(path: Path, adapter: str, analysis: FileAnalysis) -> None:
-    """Keep the analysis of a scanned file for the coverage report of the same run."""
-    signature = _file_signature(path)
+def remember_analysis(
+    path: Path, adapter: str, analysis: FileAnalysis, signature: _Signature | None
+) -> None:
+    """Keep the analysis of a scanned file for the coverage report of the same run.
+
+    ``signature`` is the file's before it was read: a file changed since is read again.
+    """
     if signature is not None and analysis.readable:
         key = (Path(os.path.realpath(path)), adapter, path.suffix.lower())
         _KNOWN_ANALYSES[key] = (signature, analysis)
@@ -96,7 +101,7 @@ def known_analysis(path: Path, adapter: str) -> FileAnalysis | None:
     """The analysis kept for ``path`` by ``adapter``, if the file has not changed since."""
     key = (Path(os.path.realpath(path)), adapter, path.suffix.lower())
     entry = _KNOWN_ANALYSES.get(key)
-    if entry is None or entry[0] != _file_signature(path):
+    if entry is None or entry[0] != file_signature(path):
         return None
     return entry[1]
 
@@ -459,6 +464,12 @@ class ReportFileLocator:
                 parts = candidate.relative_to(anchor).parts
                 return parts[: max(0, len(parts) - matched)]
         return ()
+
+    def is_below_groups(self, candidate: Path, groups: tuple[str, ...], entry: str) -> bool:
+        """Whether the directories of ``candidate`` hold every name of a nested
+        ``<group>`` path, in order (``a/shared/src/main/java`` for ``("a", "shared")``)."""
+        directories = iter(self._below(candidate, _path_parts(entry)))
+        return all(name in directories for name in groups if name)
 
     def _owner_above(self, candidate: Path, groups: set[str]) -> str | None:
         """The group named by the source roots' common ancestor or a directory above it,

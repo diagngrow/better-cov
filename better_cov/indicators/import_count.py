@@ -24,12 +24,13 @@ from better_cov.languages.base import (
     ImportReference,
     LanguageAdapter,
     ScannedFiles,
+    file_signature,
     forget_analyses,
     remember_analysis,
 )
 from better_cov.languages.registry import detect_language_adapter, get_language_adapters
 
-_ResolutionKey = tuple[str, str, Path, str]
+_ResolutionKey = tuple[str, str, Path, Path, str]
 _IGNORED_DIRS = frozenset({".git", ".venv", "node_modules"})
 _Signature = tuple[tuple[str, int, int], ...]
 # Besides ``*.csproj``: files read by the adapters to resolve imports.
@@ -77,8 +78,9 @@ def _parent_project_files(root: Path) -> list[Path]:
 
 
 @lru_cache(maxsize=65536)
-def _real_parent(importer: Path) -> Path:
-    return Path(os.path.realpath(importer)).parent
+def _parents(importer: Path) -> tuple[Path, Path]:
+    """The directory a file is written in, and the one it really lies in."""
+    return importer.parent, Path(os.path.realpath(importer)).parent
 
 
 def read_source(source_file: Path) -> str | None:
@@ -206,6 +208,7 @@ class ImportCountIndicator(ImportanceIndicator):
         results in input order, so the outcome does not depend on the job count.
         """
         distinct = list(dict.fromkeys(source_files))
+        signatures = {path: file_signature(path) for path in distinct}
         known = self._cached_analyses(distinct)
         missing = [path for path in distinct if path not in known]
         jobs = min(self.jobs, len(missing))
@@ -240,7 +243,7 @@ class ImportCountIndicator(ImportanceIndicator):
         for path, analysis in analyses.items():
             adapter = detect_language_adapter(path, self.language)
             if adapter is not None:
-                remember_analysis(path, adapter.name, analysis)
+                remember_analysis(path, adapter.name, analysis, signatures[path])
         return analyses
 
     def _cached_analyses(self, files: list[Path]) -> dict[Path, FileAnalysis]:
@@ -284,11 +287,12 @@ class ImportCountIndicator(ImportanceIndicator):
     ) -> _ResolutionKey:
         # The suffix matters: in one directory, a ``.vue`` file and a ``.js`` file read by
         # the same adapter may resolve the same alias differently.
-        # The real path: a linked file resolves its imports from the directory it links to.
+        # Both directories of a linked file: TypeScript resolves from the one it links to,
+        # Python from the one holding the link.
         return (
             adapter.name,
             reference.qualified_module,
-            _real_parent(importer),
+            *_parents(importer),
             importer.suffix.lower(),
         )
 

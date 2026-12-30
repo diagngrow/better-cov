@@ -506,7 +506,10 @@ def _function_ranges(source: str) -> list[FunctionRange]:
 
 
 def _simple_type(written: str) -> str:
-    """``List<string>`` → ``List``; ``System.Int32`` → ``Int32``; ``int[]`` kept."""
+    """``List<string>`` → ``List``; ``System.Int32`` → ``Int32``; ``int[]`` and tuples
+    (``(int, string)``) kept as written."""
+    if written.startswith("("):
+        return written
     suffix = ""
     while written.endswith("[]"):
         suffix += "[]"

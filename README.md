@@ -124,9 +124,11 @@ Classes used without an import count too: a class of the same package, a fully q
 An aggregated report (`jacoco:report-aggregate`) writes one `<group>` per module: two modules holding the same package and file name stay two files, each named by the module's source file (`service-a/src/main/java/...`). In every JaCoCo report, files are named by their path in the repository (`src/main/java/com/acme/Pricing.java`), like PHP and C# files; a report file not found under `--source-dirs` keeps the report's package path (`com/acme/Pricing.java`). A Java Cobertura report keeps the package path of its entries (`com/acme/Pricing.java`); when two modules hold the same class (a report converted from a multi-module build), each copy keeps its own functions under that path, never merged with the other.
 
 ```bash
-# Multi-module Maven build (service-a/ and service-b/), from the project root
-mvn org.jacoco:jacoco-maven-plugin:prepare-agent test org.jacoco:jacoco-maven-plugin:report-aggregate
-better-cov --coverage-xml target/site/jacoco-aggregate/jacoco.xml --language java \
+# Multi-module Maven build, from the project root. `report-aggregate` reads the modules its own
+# module depends on, not the `<modules>` of the parent: add a module (`coverage-report/`) whose
+# pom.xml lists service-a and service-b as <dependencies>, and add it to the parent's <modules>.
+mvn org.jacoco:jacoco-maven-plugin:prepare-agent verify org.jacoco:jacoco-maven-plugin:report-aggregate
+better-cov --coverage-xml coverage-report/target/site/jacoco-aggregate/jacoco.xml --language java \
   --source-dirs service-a/src/main/java service-b/src/main/java
 ```
 
@@ -268,11 +270,12 @@ Peak memory is the peak RSS of the largest process: with `--jobs N`, each of the
 ## Known limits
 
 - Importance counts the files that use a file, read statically: dynamic uses (reflection, dependency-injection containers configured by strings, `new $class` in PHP, `Class.forName` in Java) are not seen.
+- A Java class is found in the file named after it: a second top-level type of a file (`class Helper` in `Types.java`) used from another file does not count for that file. Names are read per file, not per scope: a variable named like the first segment of a qualified name (`com`) hides that name in the whole file, and so does a type parameter or a statically imported member named like a class.
 - Java usages without an import are found by name: a static access is recognised when the name starts with an upper-case letter (`Rates.rate()`), and a class with the same simple name as a class of the file's package resolves to that package, as `javac` would, unless a single import brings that name (`import static com.lib.Outer.Inner;` included). Fully qualified annotations (`@com.acme.Audited`) count like any fully qualified name. In the default package (no `package` line), a class used without an import is looked for in the importer's directory only. Names written only in comments or Javadoc do not count.
 - PHP names written only in docblocks (`@param Money $amount`) do not count; a `composer.json` outside `--source-dirs` and their parents is not read.
 - The coverage of a merged JaCoCo method (a method and its lambdas) adds the methods' line counters; a lambda written on the same line as its enclosing code counts that line twice for that method, never for the file or the raw coverage.
 - Module visibility in multi-module Java builds is an approximation of the build classpath (see above).
-- In a Vue single-file component, a custom block (`<docs>`, `<i18n>`) that does not start its line and holds the text `<template>` hides the `<script>` that follows it.
+- In a Vue single-file component, a custom block (`<docs>`, `<i18n>`) written after text on its line and that holds the text `<template>` hides the `<script>` that follows it.
 
 ## Project structure
 

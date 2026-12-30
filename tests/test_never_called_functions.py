@@ -26,11 +26,11 @@ def _write(path: Path, content: str) -> Path:
     return path
 
 
-def _istanbul_report(tmp_path: Path) -> Path:
+def _istanbul_report(tmp_path: Path, unused_line_hits: int = 0) -> Path:
     """The shape Vitest's ``cobertura`` reporter writes for ``src/total.ts``."""
     return _write(
         tmp_path / "coverage" / "cobertura-coverage.xml",
-        """<?xml version="1.0" ?>
+        f"""<?xml version="1.0" ?>
 <coverage lines-valid="3" lines-covered="1" line-rate="0.3333" version="0.1">
   <sources><source>src</source></sources>
   <packages>
@@ -50,8 +50,8 @@ def _istanbul_report(tmp_path: Path) -> Path:
           </methods>
           <lines>
             <line number="1" hits="3"/>
-            <line number="3" hits="0"/>
-            <line number="4" hits="0"/>
+            <line number="3" hits="{unused_line_hits}"/>
+            <line number="4" hits="{unused_line_hits}"/>
           </lines>
         </class>
       </classes>
@@ -62,10 +62,10 @@ def _istanbul_report(tmp_path: Path) -> Path:
     )
 
 
-def _functions(tmp_path: Path) -> dict[str, tuple[float, int, int]]:
+def _functions(tmp_path: Path, unused_line_hits: int = 0) -> dict[str, tuple[float, int, int]]:
     _write(tmp_path / "src" / "total.ts", _TOTAL)
     functions = parse_coverage_xml(
-        _istanbul_report(tmp_path), source_roots=[tmp_path / "src"], language="typescript"
+        _istanbul_report(tmp_path, unused_line_hits), source_roots=[tmp_path / "src"], language="typescript"
     )
     return {item.function: (item.line_rate, item.lines_covered, item.lines_total) for item in functions}
 
@@ -82,6 +82,13 @@ def test_named_function_never_called_stays_uncovered(tmp_path) -> None:
     """TEST-BCOV-06 (non-régression) — AC-9: a named function reported ``hits="0"``
     stays at 0 %, whatever its line hits."""
     functions = _functions(tmp_path)
+
+    assert functions["unused"][0] == 0.0
+
+
+def test_named_function_never_called_ignores_the_hits_of_its_lines(tmp_path) -> None:
+    """Its ``hits="0"`` decides even when the report counts its lines as run."""
+    functions = _functions(tmp_path, unused_line_hits=5)
 
     assert functions["unused"][0] == 0.0
 

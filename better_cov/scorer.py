@@ -138,6 +138,26 @@ def compute_weighted_coverage(
     Returns:
         WeightedCoverageResult with global score and per-function details.
     """
+    indicator_scores_map: dict[str, dict[str, float]] = {}
+    indicator_score_indexes: dict[str, _ScoreIndex] = {}
+    # An empty report needs no scan of the sources.
+    for ic in indicator_configs if functions or file_lines else []:
+        scores = ic.indicator.compute(source_dirs)
+        indicator_scores_map[ic.indicator.name] = scores
+        indicator_score_indexes[ic.indicator.name] = _build_score_index(scores)
+
+    total_weight = sum(ic.weight for ic in indicator_configs) or 1.0
+    lookup_paths = file_paths or {}
+
+    def file_importance(path: str) -> float:
+        return _composite_file_score(
+            lookup_paths.get(path, path),
+            indicator_configs,
+            indicator_scores_map,
+            indicator_score_indexes,
+            total_weight,
+        )
+
     if not functions:
         return WeightedCoverageResult(
             global_score=0.0,
@@ -153,20 +173,11 @@ def compute_weighted_coverage(
                 percentile_threshold=untested_core_percentile,
                 coverage_threshold=untested_core_coverage,
                 file_lines=file_lines,
+                file_importance=file_importance,
             ),
             untested_core_percentile=untested_core_percentile,
             untested_core_coverage=untested_core_coverage,
         )
-
-    indicator_scores_map: dict[str, dict[str, float]] = {}
-    indicator_score_indexes: dict[str, _ScoreIndex] = {}
-    for ic in indicator_configs:
-        scores = ic.indicator.compute(source_dirs)
-        indicator_scores_map[ic.indicator.name] = scores
-        indicator_score_indexes[ic.indicator.name] = _build_score_index(scores)
-
-    total_weight = sum(ic.weight for ic in indicator_configs) or 1.0
-    lookup_paths = file_paths or {}
 
     function_scores: list[FunctionScore] = []
     raw_importances: list[float] = []
@@ -240,9 +251,7 @@ def compute_weighted_coverage(
         percentile_threshold=untested_core_percentile,
         coverage_threshold=untested_core_coverage,
         file_lines=file_lines,
-        file_importance=lambda path: _composite_file_score(
-            lookup_paths.get(path, path), indicator_configs, indicator_scores_map, indicator_score_indexes, total_weight
-        ),
+        file_importance=file_importance,
     )
 
     function_scores.sort(key=lambda fs: fs.importance, reverse=True)
